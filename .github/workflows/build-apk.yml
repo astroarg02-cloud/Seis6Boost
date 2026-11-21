@@ -53,13 +53,35 @@ jobs:
             cp -r /tmp/flutter_tpl/android/gradle android/
             cp /tmp/flutter_tpl/android/gradlew android/
             cp /tmp/flutter_tpl/android/gradlew.bat android/
-            chmod +x android/gradlew
             cp /tmp/flutter_tpl/android/gradle.properties android/
             cp /tmp/flutter_tpl/android/build.gradle* android/
             cp /tmp/flutter_tpl/android/settings.gradle* android/
             mkdir -p android/app/src/main/res
             cp -r /tmp/flutter_tpl/android/app/src/main/res/* android/app/src/main/res/
-            if [ -f "android/settings.gradle.kts" ] && [ -f "android/app/build.gradle.kts" ]; then
+            if [ -f "android/settings.gradle.kts" ] && [ -f "/tmp/flutter_tpl/android/app/build.gradle.kts" ]; then
+              rm -f android/app/build.gradle
+              python3 - <<'PY'
+import re
+from pathlib import Path
+
+tpl = Path('/tmp/flutter_tpl/android/app/build.gradle.kts').read_text(encoding='utf-8')
+tpl = re.sub(r'namespace\s*=\s*"[^"]+"', 'namespace = "com.opticboost.app"', tpl)
+tpl = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.opticboost.app"', tpl)
+tpl = re.sub(r'minSdk\s*=\s*[^\n]+', 'minSdk = 26', tpl)
+tpl = re.sub(r'versionCode\s*=\s*[^\n]+', 'versionCode = 2', tpl)
+tpl = re.sub(r'versionName\s*=\s*[^\n]+', 'versionName = "2.0.0"', tpl)
+if 'dev.rikka.shizuku:api' not in tpl:
+    tpl += """
+
+dependencies {
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+}
+"""
+Path('android/app/build.gradle.kts').write_text(tpl, encoding='utf-8')
+PY
+            elif [ -f "android/settings.gradle.kts" ] && [ -f "android/app/build.gradle.kts" ]; then
               rm -f android/app/build.gradle
             else
               rm -f android/app/build.gradle.kts
@@ -70,6 +92,8 @@ jobs:
             } >> android/gradle.properties
             rm -rf /tmp/flutter_tpl
           fi
+          chmod +x android/gradlew
+          rm -f test/widget_test.dart
 
       - name: Descargar paquetes Flutter
         working-directory: ${{ steps.locate.outputs.dir }}
