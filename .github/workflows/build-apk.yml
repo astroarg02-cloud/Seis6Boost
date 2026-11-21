@@ -45,21 +45,30 @@ jobs:
       - name: Inicializar Gradle Wrapper y recursos Android
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
+          set -euo pipefail
           if [ ! -f "android/gradlew" ]; then
-            echo "Generando Gradle wrapper y recursos base de Android..."
-            mkdir -p .backup_custom
-            cp -r lib pubspec.yaml .backup_custom/
-            cp -r android/app .backup_custom/android_app
-            rm -rf android
-            flutter create . --org com.opticboost --project-name opticboost --platforms=android
-            rm -rf lib android/app/src/main/kotlin/com/opticboost/opticboost
-            cp -r .backup_custom/lib .
-            cp .backup_custom/pubspec.yaml .
-            cp .backup_custom/android_app/build.gradle android/app/build.gradle
-            cp .backup_custom/android_app/src/main/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
-            mkdir -p android/app/src/main/kotlin/com/opticboost/app
-            cp .backup_custom/android_app/src/main/kotlin/com/opticboost/app/MainActivity.kt android/app/src/main/kotlin/com/opticboost/app/MainActivity.kt
-            rm -rf .backup_custom
+            echo "Generando Gradle wrapper y recursos base de Android sin sobrescribir código..."
+            rm -rf /tmp/flutter_tpl
+            flutter create /tmp/flutter_tpl --org com.opticboost --project-name opticboost --platforms=android
+            cp -r /tmp/flutter_tpl/android/gradle android/
+            cp /tmp/flutter_tpl/android/gradlew android/
+            cp /tmp/flutter_tpl/android/gradlew.bat android/
+            chmod +x android/gradlew
+            cp /tmp/flutter_tpl/android/gradle.properties android/
+            cp /tmp/flutter_tpl/android/build.gradle* android/
+            cp /tmp/flutter_tpl/android/settings.gradle* android/
+            mkdir -p android/app/src/main/res
+            cp -r /tmp/flutter_tpl/android/app/src/main/res/* android/app/src/main/res/
+            if [ -f "android/settings.gradle.kts" ] && [ -f "android/app/build.gradle.kts" ]; then
+              rm -f android/app/build.gradle
+            else
+              rm -f android/app/build.gradle.kts
+            fi
+            {
+              echo ""
+              echo "kotlin.jvm.target.validation.mode=IGNORE"
+            } >> android/gradle.properties
+            rm -rf /tmp/flutter_tpl
           fi
 
       - name: Descargar paquetes Flutter
