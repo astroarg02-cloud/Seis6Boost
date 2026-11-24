@@ -56,7 +56,7 @@ jobs:
             cp /tmp/flutter_tpl/android/build.gradle* android/
             cp /tmp/flutter_tpl/android/settings.gradle* android/
             mkdir -p android/app/src/main/res
-            cp -r /tmp/flutter_tpl/android/app/src/main/res/* android/app/src/main/res/
+            cp -rn /tmp/flutter_tpl/android/app/src/main/res/* android/app/src/main/res/
             if [ -f "android/settings.gradle.kts" ] && [ -f "/tmp/flutter_tpl/android/app/build.gradle.kts" ]; then
               rm -f android/app/build.gradle
               cp /tmp/flutter_tpl/android/app/build.gradle.kts android/app/build.gradle.kts

@@ -40,13 +40,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
             whileHover={{ scale: 1.05 }}
             whileTap={{ scale: 0.95 }}
             transition={CUPERTINO_SPRING}
-            className="w-9 h-9 rounded-2xl bg-gradient-to-tr from-blue-600 via-blue-500 to-cyan-400 p-0.5 flex items-center justify-center shadow-lg shadow-blue-500/30 transform-gpu"
+            className="w-9 h-9 rounded-2xl overflow-hidden bg-white p-0.5 flex items-center justify-center shadow-lg shadow-blue-500/25 border border-white/15 transform-gpu"
           >
-            <div className="w-full h-full rounded-[14px] bg-black flex items-center justify-center">
-              <span className="font-extrabold text-[15px] bg-clip-text text-transparent bg-gradient-to-r from-blue-400 to-cyan-300">
-                S6
-              </span>
-            </div>
+            <img
+              src="/assets/aistudio/1795533739884_8e5d1d5c.jpg"
+              alt="Seis6 Boost Icon"
+              className="w-full h-full object-cover rounded-[13px]"
+            />
           </motion.div>
 
           <div>
