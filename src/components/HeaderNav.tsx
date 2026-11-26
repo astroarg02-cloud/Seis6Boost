@@ -10,7 +10,8 @@ import {
   BookOpen,
   Smartphone,
   Maximize2,
-  Download
+  Download,
+  Mic
 } from 'lucide-react';
 import { CUPERTINO_SPRING, SNAPPY_SPRING } from './MotionPrimitives';
 
@@ -21,6 +22,7 @@ interface HeaderNavProps {
   onTabChange: (tab: ActiveTab) => void;
   isPhoneFrame: boolean;
   onTogglePhoneFrame: () => void;
+  onOpenVoiceAssistant?: () => void;
   logCount: number;
   pendingFaults?: number;
   targetAppsCount?: number;
@@ -31,6 +33,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   onTabChange,
   isPhoneFrame,
   onTogglePhoneFrame,
+  onOpenVoiceAssistant,
   logCount,
   pendingFaults = 0,
   targetAppsCount = 0
@@ -76,6 +79,18 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
           {/* Mobile quick actions */}
           <div className="flex lg:hidden items-center gap-2 shrink-0">
+            {onOpenVoiceAssistant && (
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                transition={SNAPPY_SPRING}
+                onClick={onOpenVoiceAssistant}
+                title="Asistente de Voz IA"
+                className="px-2.5 py-2 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/35 transition-colors flex items-center gap-1.5 text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Mic className="w-3.5 h-3.5 text-indigo-300" />
+                <span>Voz IA</span>
+              </motion.button>
+            )}
             {activeTab === 'dashboard' && (
               <motion.button
                 whileTap={{ scale: 0.95 }}
@@ -158,6 +173,18 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
         {/* Zone 3: Desktop Actions */}
         <div className="hidden lg:flex items-center gap-2 shrink-0">
+          {onOpenVoiceAssistant && (
+            <motion.button
+              whileTap={{ scale: 0.96 }}
+              transition={SNAPPY_SPRING}
+              onClick={onOpenVoiceAssistant}
+              title="Abrir Asistente de Voz IA"
+              className="px-3 py-2 rounded-xl bg-indigo-600/25 hover:bg-indigo-600/40 text-indigo-200 border border-indigo-500/35 transition-colors flex items-center gap-1.5 text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transform-gpu"
+            >
+              <Mic className="w-3.5 h-3.5 text-indigo-300" />
+              <span>Voz IA</span>
+            </motion.button>
+          )}
           {activeTab === 'dashboard' && (
             <motion.button
               whileTap={{ scale: 0.96 }}

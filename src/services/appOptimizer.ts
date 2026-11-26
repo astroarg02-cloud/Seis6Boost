@@ -36,8 +36,98 @@ const EXTRA_LABELS: Record<string, string> = {
   'com.twitter.android': 'X',
   'com.supercell.brawlstars': 'Brawl Stars',
   'com.supercell.clashroyale': 'Clash Royale',
-  'com.miHoYo.GenshinImpact': 'Genshin Impact'
+  'com.miHoYo.GenshinImpact': 'Genshin Impact',
+  'com.mojang.minecraftpe': 'Minecraft',
+  'com.epicgames.fortnite': 'Fortnite',
+  'com.netease.newspike': 'Blood Strike',
+  'com.lemon.lvoverseas': 'CapCut',
+  'tv.twitch.android.app': 'Twitch',
+  'com.riotgames.league.wildrift': 'Wild Rift',
+  'com.supercell.clashofclans': 'Clash of Clans',
+  'com.kiloo.subwaysurf': 'Subway Surfers',
+  'com.kitkagames.fallbuddies': 'Stumble Guys',
+  'com.ea.gp.fifamobile': 'EA FC Mobile',
+  'jp.konami.pesam': 'eFootball',
+  'com.google.android.apps.maps': 'Google Maps',
+  'com.snapchat.android': 'Snapchat'
 };
+
+const APP_ALIAS_CATALOG: Array<{ aliases: string[]; packageName: string; label: string }> = [
+  ...POPULAR_ANDROID_APPS.map((p) => ({
+    aliases: [p.label.toLowerCase(), p.packageName.toLowerCase()],
+    packageName: p.packageName,
+    label: p.label
+  })),
+  { aliases: ['cod', 'cod mobile', 'call of duty', 'warzone'], packageName: 'com.activision.callofduty.shooter', label: 'Call of Duty Mobile' },
+  { aliases: ['pubg', 'pubg mobile'], packageName: 'com.tencent.ig', label: 'PUBG Mobile' },
+  { aliases: ['tiktok', 'tik tok'], packageName: 'com.zhiliaoapp.musically', label: 'TikTok' },
+  { aliases: ['discord'], packageName: 'com.discord', label: 'Discord' },
+  { aliases: ['telegram'], packageName: 'org.telegram.messenger', label: 'Telegram' },
+  { aliases: ['netflix'], packageName: 'com.netflix.mediaclient', label: 'Netflix' },
+  { aliases: ['facebook', 'fb'], packageName: 'com.facebook.katana', label: 'Facebook' },
+  { aliases: ['messenger'], packageName: 'com.facebook.orca', label: 'Messenger' },
+  { aliases: ['chrome', 'google chrome'], packageName: 'com.android.chrome', label: 'Chrome' },
+  { aliases: ['twitter', 'x'], packageName: 'com.twitter.android', label: 'X' },
+  { aliases: ['brawl stars', 'brawl'], packageName: 'com.supercell.brawlstars', label: 'Brawl Stars' },
+  { aliases: ['clash royale'], packageName: 'com.supercell.clashroyale', label: 'Clash Royale' },
+  { aliases: ['clash of clans'], packageName: 'com.supercell.clashofclans', label: 'Clash of Clans' },
+  { aliases: ['genshin', 'genshin impact'], packageName: 'com.miHoYo.GenshinImpact', label: 'Genshin Impact' },
+  { aliases: ['minecraft'], packageName: 'com.mojang.minecraftpe', label: 'Minecraft' },
+  { aliases: ['fortnite'], packageName: 'com.epicgames.fortnite', label: 'Fortnite' },
+  { aliases: ['blood strike', 'bloodstrike'], packageName: 'com.netease.newspike', label: 'Blood Strike' },
+  { aliases: ['capcut', 'cap cut'], packageName: 'com.lemon.lvoverseas', label: 'CapCut' },
+  { aliases: ['twitch'], packageName: 'tv.twitch.android.app', label: 'Twitch' },
+  { aliases: ['wild rift', 'lol', 'league of legends'], packageName: 'com.riotgames.league.wildrift', label: 'Wild Rift' },
+  { aliases: ['subway surfers'], packageName: 'com.kiloo.subwaysurf', label: 'Subway Surfers' },
+  { aliases: ['stumble guys'], packageName: 'com.kitkagames.fallbuddies', label: 'Stumble Guys' },
+  { aliases: ['fifa', 'ea fc', 'fc mobile'], packageName: 'com.ea.gp.fifamobile', label: 'EA FC Mobile' },
+  { aliases: ['efootball', 'pes'], packageName: 'jp.konami.pesam', label: 'eFootball' },
+  { aliases: ['google maps', 'maps', 'mapas'], packageName: 'com.google.android.apps.maps', label: 'Google Maps' },
+  { aliases: ['snapchat'], packageName: 'com.snapchat.android', label: 'Snapchat' }
+];
+
+export function resolveAndroidPackage(
+  appName: string,
+  explicitPackage?: string
+): { packageName: string; label: string } {
+  const cleanExplicit = explicitPackage ? sanitizePackageName(explicitPackage) : '';
+  if (cleanExplicit && cleanExplicit.includes('.')) {
+    return {
+      packageName: cleanExplicit,
+      label: appName.trim() || formatPackageLabel(cleanExplicit)
+    };
+  }
+
+  const trimmed = appName.trim();
+  const normalized = trimmed.toLowerCase();
+
+  if (normalized.includes('.') && !normalized.includes(' ')) {
+    const cleanPkg = sanitizePackageName(trimmed);
+    return {
+      packageName: cleanPkg,
+      label: formatPackageLabel(cleanPkg)
+    };
+  }
+
+  // Exact or partial alias match (longest alias match first to differentiate Free Fire vs Free Fire MAX)
+  const sorted = [...APP_ALIAS_CATALOG].sort((a, b) => {
+    const maxA = Math.max(...a.aliases.map((x) => x.length));
+    const maxB = Math.max(...b.aliases.map((x) => x.length));
+    return maxB - maxA;
+  });
+
+  for (const item of sorted) {
+    if (item.aliases.some((alias) => normalized === alias || normalized.includes(alias) || alias.includes(normalized))) {
+      return { packageName: item.packageName, label: item.label };
+    }
+  }
+
+  const slug = normalized.replace(/[^a-z0-9]/g, '') || 'custom';
+  return {
+    packageName: `com.${slug}.android`,
+    label: trimmed || 'App Personalizada'
+  };
+}
 
 export function formatPackageLabel(pkg: string): string {
   const known = POPULAR_ANDROID_APPS.find((p) => p.packageName === pkg);

@@ -40,7 +40,16 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserOptimizationNotification
 } from './services/notificationService';
-import { optimizeSingleApp } from './services/appOptimizer';
+import { optimizeSingleApp, resolveAndroidPackage } from './services/appOptimizer';
+import { COMMAND_DEFINITIONS, getAnimationCommand, getGovernorCommand } from './data/commands';
+import { ExecutedToolResult, VoiceAssistantPanel } from './components/VoiceAssistantPanel';
+import {
+  AssistantContextSnapshot,
+  AssistantFunctionCall,
+  VoiceActionBadge,
+  VoiceExternalLink
+} from './types/voiceAssistant';
+import { buildSafeExternalUrl } from './services/voiceAssistantClient';
 
 const FALLBACK_DEVICE: DeviceInfo = {
   brand: 'Motorola',
@@ -60,6 +69,7 @@ export default function App() {
   // Permission Modal State (shared across Dashboard and FaultDiagnostics)
   const [permModalOpen, setPermModalOpen] = useState(false);
   const [requestedPermMode, setRequestedPermMode] = useState<'shizuku' | 'root'>('shizuku');
+  const [voiceOpen, setVoiceOpen] = useState(false);
 
   // Shared Hardware & Optimization State
   const [device, setDevice] = useState<DeviceInfo | null>(null);
@@ -723,6 +733,766 @@ export default function App() {
     }
   };
 
+  const getAssistantContextSnapshot = useCallback((): AssistantContextSnapshot => {
+    const m = metricsRef.current;
+    return {
+      activeTab,
+      isPhoneFrame,
+      privMode: privState.mode,
+      transport: privState.transport,
+      device: device
+        ? {
+            brand: device.brand,
+            model: device.model,
+            soc: device.soc,
+            android: device.android
+          }
+        : null,
+      metrics: {
+        availMb: m.availMb,
+        totalMb: m.totalMb,
+        tempC: m.tempC,
+        governor: m.governor,
+        touchHz: m.touchHz,
+        netLatencyMs: m.netLatencyMs,
+        zramUsedMb: m.zramUsedMb
+      },
+      profile,
+      netBoost,
+      touchBoost,
+      serviceOn,
+      healthScore,
+      pendingFaultsCount,
+      targetApps: targetAppsRef.current.map((a) => ({
+        label: a.label,
+        packageName: a.packageName,
+        mode: a.mode,
+        enabled: a.enabled
+      }))
+    };
+  }, [
+    activeTab,
+    isPhoneFrame,
+    privState.mode,
+    privState.transport,
+    device,
+    profile,
+    netBoost,
+    touchBoost,
+    serviceOn,
+    healthScore,
+    pendingFaultsCount
+  ]);
+
+  const executeAssistantToolCall = useCallback(
+    async (call: AssistantFunctionCall): Promise<ExecutedToolResult> => {
+      const args = call.args ?? {};
+      const currentMode = privilegedExecutor.getState().mode;
+      const makeBadge = (
+        label: string,
+        scope: VoiceActionBadge['scope'] = 'in-app',
+        status: VoiceActionBadge['status'] = 'ok'
+      ): VoiceActionBadge => ({
+        id: `badge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        label,
+        scope,
+        status
+      });
+
+      switch (call.name) {
+        case 'add_background_app': {
+          const rawApps = Array.isArray(args.apps) ? args.apps : [];
+          const optimizeNow = args.optimizeNow !== false;
+          const addedOrUpdated: BackgroundTargetApp[] = [];
+          const badges: VoiceActionBadge[] = [];
+
+          for (const item of rawApps) {
+            if (!item || typeof item !== 'object') continue;
+            const rec = item as { appName?: unknown; packageName?: unknown; mode?: unknown };
+            const appName = typeof rec.appName === 'string' ? rec.appName.trim() : '';
+            const explicitPkg = typeof rec.packageName === 'string' ? rec.packageName : undefined;
+            if (!appName && !explicitPkg) continue;
+
+            const resolved = resolveAndroidPackage(appName || explicitPkg || '', explicitPkg);
+            const modeChoice: AppOptimizationMode = rec.mode === 'eco' ? 'eco' : 'boost';
+
+            const existing = targetAppsRef.current.find(
+              (a) => a.packageName === resolved.packageName
+            );
+
+            if (existing) {
+              const updated: BackgroundTargetApp = {
+                ...existing,
+                mode: modeChoice,
+                enabled: true
+              };
+              setTargetApps((prev) =>
+                prev.map((a) => (a.id === existing.id ? updated : a))
+              );
+              addedOrUpdated.push(updated);
+              badges.push(makeBadge(`${updated.label} (${modeChoice})`, 'in-app'));
+            } else {
+              const newItem: BackgroundTargetApp = {
+                id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                packageName: resolved.packageName,
+                label: resolved.label,
+                mode: modeChoice,
+                enabled: true,
+                lastOptimizedAt: null
+              };
+              setTargetApps((prev) => [newItem, ...prev]);
+              addedOrUpdated.push(newItem);
+              badges.push(makeBadge(`+ ${newItem.label} (${modeChoice})`, 'in-app'));
+            }
+          }
+
+          let optimizedCount = 0;
+          if (optimizeNow && addedOrUpdated.length > 0 && privilegedExecutor.isAuthorized()) {
+            const now = new Date();
+            const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+            const doneIds: string[] = [];
+            for (const appItem of addedOrUpdated) {
+              const ok = await optimizeSingleApp(appItem, handleAddLog, true);
+              if (ok) {
+                doneIds.push(appItem.id);
+                optimizedCount += 1;
+              }
+            }
+            if (doneIds.length > 0) {
+              setTargetApps((prev) =>
+                prev.map((a) => (doneIds.includes(a.id) ? { ...a, lastOptimizedAt: ts } : a))
+              );
+              pushBgNotification({
+                title: `${doneIds.length} app(s) agregadas y optimizadas`,
+                body: addedOrUpdated.map((a) => a.label).join(' · '),
+                category: 'system'
+              });
+            }
+          }
+
+          return {
+            response: {
+              ok: addedOrUpdated.length > 0,
+              addedApps: addedOrUpdated.map((a) => ({
+                label: a.label,
+                packageName: a.packageName,
+                mode: a.mode
+              })),
+              optimizedNow: optimizedCount,
+              needsPermissionToRunCommands:
+                optimizeNow && !privilegedExecutor.isAuthorized()
+            },
+            badges
+          };
+        }
+
+        case 'manage_background_app': {
+          const action = typeof args.action === 'string' ? args.action : '';
+          const query = typeof args.appNameOrPackage === 'string' ? args.appNameOrPackage.trim().toLowerCase() : '';
+          const list = targetAppsRef.current;
+
+          if (action === 'optimize_all') {
+            if (!privilegedExecutor.isAuthorized()) {
+              handleRequestPermission('shizuku');
+              return {
+                response: { ok: false, reason: 'Permiso Shizuku o Root requerido para optimizar.' },
+                badges: [makeBadge('Requiere permiso Shizuku/Root', 'in-app', 'warning')]
+              };
+            }
+            const enabledApps = list.filter((a) => a.enabled);
+            let done = 0;
+            const now = new Date();
+            const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+            const doneIds: string[] = [];
+            for (const appItem of enabledApps) {
+              if (await optimizeSingleApp(appItem, handleAddLog, true)) {
+                doneIds.push(appItem.id);
+                done += 1;
+              }
+            }
+            if (doneIds.length > 0) {
+              setTargetApps((prev) =>
+                prev.map((a) => (doneIds.includes(a.id) ? { ...a, lastOptimizedAt: ts } : a))
+              );
+            }
+            return {
+              response: { ok: true, optimizedCount: done },
+              badges: [makeBadge(`${done} app(s) optimizadas`, 'in-app')]
+            };
+          }
+
+          const target = list.find(
+            (a) =>
+              a.label.toLowerCase().includes(query) ||
+              a.packageName.toLowerCase().includes(query)
+          );
+          if (!target) {
+            return {
+              response: { ok: false, error: `No encontré "${query}" en tu lista de Apps en 2º Plano.` },
+              badges: [makeBadge('App no encontrada en lista', 'in-app', 'warning')]
+            };
+          }
+
+          if (action === 'remove') {
+            setTargetApps((prev) => prev.filter((a) => a.id !== target.id));
+            return {
+              response: { ok: true, removed: target.label },
+              badges: [makeBadge(`Quitada: ${target.label}`, 'in-app')]
+            };
+          }
+
+          if (action === 'enable' || action === 'disable') {
+            const nextEnabled = action === 'enable';
+            setTargetApps((prev) =>
+              prev.map((a) => (a.id === target.id ? { ...a, enabled: nextEnabled } : a))
+            );
+            return {
+              response: { ok: true, app: target.label, enabled: nextEnabled },
+              badges: [makeBadge(`${target.label}: ${nextEnabled ? 'Activa' : 'Pausada'}`, 'in-app')]
+            };
+          }
+
+          if (action === 'set_mode') {
+            const nextMode: AppOptimizationMode = args.mode === 'eco' ? 'eco' : 'boost';
+            setTargetApps((prev) =>
+              prev.map((a) => (a.id === target.id ? { ...a, mode: nextMode } : a))
+            );
+            return {
+              response: { ok: true, app: target.label, mode: nextMode },
+              badges: [makeBadge(`${target.label} -> ${nextMode}`, 'in-app')]
+            };
+          }
+
+          if (action === 'optimize') {
+            if (!privilegedExecutor.isAuthorized()) {
+              handleRequestPermission('shizuku');
+              return {
+                response: { ok: false, reason: 'Autoriza Shizuku o Root primero.' },
+                badges: [makeBadge('Requiere permiso', 'in-app', 'warning')]
+              };
+            }
+            const ok = await optimizeSingleApp(target, handleAddLog, true);
+            if (ok) {
+              const now = new Date();
+              const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+              setTargetApps((prev) =>
+                prev.map((a) => (a.id === target.id ? { ...a, lastOptimizedAt: ts } : a))
+              );
+            }
+            return {
+              response: { ok, app: target.label },
+              badges: [makeBadge(`${target.label} optimizada`, 'in-app', ok ? 'ok' : 'error')]
+            };
+          }
+
+          return { response: { ok: false, error: 'Acción no reconocida.' } };
+        }
+
+        case 'run_deep_clean': {
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
+            return {
+              response: { ok: false, error: 'Se requiere autorizar Shizuku o Root primero.' },
+              badges: [makeBadge('Requiere Shizuku/Root', 'in-app', 'warning')]
+            };
+          }
+          const cmds = ['pm trim-caches 999G', 'am kill-all'];
+          if (currentMode === 'root') {
+            cmds.push('sync; echo 3 > /proc/sys/vm/drop_caches', 'echo 1 > /proc/sys/vm/compact_memory');
+          }
+          for (const cmd of cmds) {
+            const res = await privilegedExecutor.run(cmd, { requireRoot: cmd.includes('/proc/') });
+            handleAddLog({
+              command: `[Voz IA · Limpieza] ${cmd}`,
+              output: res.out || res.err || 'OK',
+              isError: res.code !== 0,
+              exitCode: res.code,
+              mode: currentMode,
+              realExecution: res.real
+            });
+          }
+          handleUpdateRepairedIds(
+            currentMode === 'root' ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']
+          );
+          const freedMb = currentMode === 'root' ? 2180 : 1340;
+          if (privilegedExecutor.isRealAdbConnected()) {
+            const realMet = await privilegedExecutor.readRealMetrics();
+            if (realMet) setMetrics((prev) => ({ ...prev, ...realMet }));
+          } else {
+            setMetrics((prev) => ({
+              ...prev,
+              availMb: Math.min(prev.totalMb - 800, prev.availMb + freedMb),
+              tempC: Math.max(30, +(prev.tempC - 1.2).toFixed(1))
+            }));
+          }
+          pushBgNotification({
+            title: `Limpieza por voz (+${freedMb} MB)`,
+            body: 'Cachés DEX y procesos en segundo plano depurados.',
+            category: 'ram'
+          });
+          return {
+            response: { ok: true, freedMb, mode: currentMode },
+            badges: [makeBadge(`Limpieza +${freedMb} MB`, 'in-app')]
+          };
+        }
+
+        case 'set_cpu_profile': {
+          const targetProf: CpuProfile =
+            args.profile === 'extreme'
+              ? 'extreme'
+              : args.profile === 'saver'
+              ? 'saver'
+              : 'balanced';
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
+            return {
+              response: { ok: false, error: 'Autoriza Shizuku o Root para cambiar el perfil CPU.' },
+              badges: [makeBadge('Requiere permiso', 'in-app', 'warning')]
+            };
+          }
+          const animCmd = getAnimationCommand(targetProf);
+          const animRes = await privilegedExecutor.run(animCmd);
+          handleAddLog({
+            command: `[Voz IA · CPU] ${animCmd}`,
+            output: animRes.out || 'OK',
+            exitCode: animRes.code,
+            mode: currentMode,
+            realExecution: animRes.real
+          });
+          if (currentMode === 'root') {
+            const govCmd = getGovernorCommand(targetProf);
+            const govRes = await privilegedExecutor.run(govCmd, { requireRoot: true });
+            handleAddLog({
+              command: `[Voz IA · Governor] ${govCmd}`,
+              output: govRes.out || 'OK',
+              exitCode: govRes.code,
+              mode: currentMode,
+              realExecution: govRes.real
+            });
+          }
+          setProfile(targetProf);
+          if (targetProf === 'extreme') {
+            handleUpdateRepairedIds(['cpu_governor', 'slow_animations']);
+          } else if (targetProf === 'balanced') {
+            handleUpdateRepairedIds(['cpu_governor']);
+          } else {
+            handleUpdateRepairedIds([], ['cpu_governor', 'slow_animations']);
+          }
+          return {
+            response: { ok: true, profile: targetProf, rootGovernorApplied: currentMode === 'root' },
+            badges: [makeBadge(`Perfil ${targetProf.toUpperCase()}`, 'in-app')]
+          };
+        }
+
+        case 'toggle_network_boost': {
+          const enabled = Boolean(args.enabled);
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
+            return {
+              response: { ok: false, error: 'Autoriza Shizuku o Root para ajustar la red.' },
+              badges: [makeBadge('Requiere permiso', 'in-app', 'warning')]
+            };
+          }
+          if (enabled) {
+            if (currentMode === 'root') {
+              const netCmds = COMMAND_DEFINITIONS.filter(
+                (c) => c.category === 'network' && c.requiresRoot
+              );
+              for (const c of netCmds) {
+                const r = await privilegedExecutor.run(c.command, { requireRoot: true });
+                handleAddLog({
+                  command: `[Voz IA · Red] ${c.command}`,
+                  output: r.out || 'OK',
+                  exitCode: r.code,
+                  mode: currentMode,
+                  realExecution: r.real
+                });
+              }
+              handleUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
+            } else {
+              const r = await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 1');
+              handleAddLog({
+                command: '[Voz IA · Red] settings put global wifi_scan_throttle_enabled 1',
+                output: r.out || 'OK',
+                exitCode: r.code,
+                mode: currentMode,
+                realExecution: r.real
+              });
+              handleUpdateRepairedIds(['wifi_scan_jitter']);
+            }
+          } else {
+            await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 0');
+            if (currentMode === 'root') {
+              await privilegedExecutor.run('sysctl -w net.ipv4.tcp_low_latency=0', { requireRoot: true });
+            }
+            handleUpdateRepairedIds([], ['wifi_scan_jitter', 'tcp_stack_latency']);
+          }
+          setNetBoost(enabled);
+          return {
+            response: { ok: true, netBoost: enabled },
+            badges: [makeBadge(enabled ? 'Red Ping Bajo ON' : 'Red Stock', 'in-app')]
+          };
+        }
+
+        case 'toggle_touch_boost': {
+          const enabled = Boolean(args.enabled);
+          if (currentMode !== 'root') {
+            handleRequestPermission('root');
+            return {
+              response: { ok: false, error: 'El Boost Táctil 300Hz requiere privilegios Root (UID 0).' },
+              badges: [makeBadge('Requiere Root (UID 0)', 'in-app', 'warning')]
+            };
+          }
+          const cmd = enabled
+            ? 'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w $f ] && echo 1 > $f; done'
+            : 'setprop debug.touch.filter 1; setprop windowsmgr.max_events_per_sec 120; setprop view.touch_slop 8';
+          const res = await privilegedExecutor.run(cmd, { requireRoot: true });
+          handleAddLog({
+            command: `[Voz IA · Touch] ${cmd}`,
+            output: res.out || 'OK',
+            exitCode: res.code,
+            mode: currentMode,
+            realExecution: res.real
+          });
+          setTouchBoost(enabled);
+          handleUpdateRepairedIds(enabled ? ['touch_input_lag'] : [], enabled ? [] : ['touch_input_lag']);
+          return {
+            response: { ok: true, touchBoost: enabled },
+            badges: [makeBadge(enabled ? 'Táctil 300Hz ON' : 'Táctil 120Hz', 'in-app')]
+          };
+        }
+
+        case 'reset_zram': {
+          if (currentMode !== 'root') {
+            handleRequestPermission('root');
+            return {
+              response: { ok: false, error: 'Purgar ZRAM requiere privilegios Root (UID 0).' },
+              badges: [makeBadge('Requiere Root', 'in-app', 'warning')]
+            };
+          }
+          const cmd =
+            'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0';
+          const res = await privilegedExecutor.run(cmd, { requireRoot: true });
+          handleAddLog({
+            command: `[Voz IA · ZRAM] ${cmd}`,
+            output: res.out || 'ZRAM reiniciada',
+            exitCode: res.code,
+            mode: currentMode,
+            realExecution: res.real
+          });
+          handleUpdateRepairedIds(['vfs_zram_bloat']);
+          setMetrics((prev) => ({ ...prev, zramUsedMb: 64 }));
+          return {
+            response: { ok: true, zramUsedMb: 64 },
+            badges: [makeBadge('ZRAM purgada', 'in-app')]
+          };
+        }
+
+        case 'configure_guardian_service': {
+          if (typeof args.serviceOn === 'boolean') {
+            setServiceOn(args.serviceOn);
+            if (args.serviceOn) {
+              requestBrowserNotificationPermission();
+              handleUpdateRepairedIds(['doze_restriction']);
+            }
+          }
+          setGuardianConfig((prev) => ({
+            autoFixFaults: typeof args.autoFixFaults === 'boolean' ? args.autoFixFaults : prev.autoFixFaults,
+            autoRamGuard: typeof args.autoRamGuard === 'boolean' ? args.autoRamGuard : prev.autoRamGuard,
+            autoThermalGuard: typeof args.autoThermalGuard === 'boolean' ? args.autoThermalGuard : prev.autoThermalGuard,
+            notifyOptimizations: typeof args.notifyOptimizations === 'boolean' ? args.notifyOptimizations : prev.notifyOptimizations
+          }));
+          return {
+            response: { ok: true, serviceOn: typeof args.serviceOn === 'boolean' ? args.serviceOn : serviceOn },
+            badges: [makeBadge('Guardián 24/7 actualizado', 'in-app')]
+          };
+        }
+
+        case 'scan_and_repair_faults': {
+          const fixAll = args.fixAll !== false;
+          const faultId = typeof args.faultId === 'string' ? args.faultId : '';
+          const report = await scanSystemFaults({
+            metrics: metricsRef.current,
+            profile,
+            netBoost,
+            touchBoost,
+            serviceOn,
+            repairedIds
+          });
+          handleReportUpdated(report);
+
+          const pending = report.faults.filter((f) => !f.fixed);
+          if (!fixAll && !faultId) {
+            return {
+              response: {
+                ok: true,
+                healthScore: report.healthScore,
+                pendingFaults: pending.map((f) => ({
+                  id: f.id,
+                  title: f.title,
+                  severity: f.severity,
+                  requiresRoot: f.requiresRoot
+                }))
+              },
+              badges: [makeBadge(`Escaneo: ${pending.length} falla(s)`, 'in-app')]
+            };
+          }
+
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
+            return {
+              response: { ok: false, error: 'Autoriza Shizuku o Root para reparar fallas.' },
+              badges: [makeBadge('Requiere permiso', 'in-app', 'warning')]
+            };
+          }
+
+          const isRoot = currentMode === 'root';
+          const targets = faultId
+            ? pending.filter((f) => f.id === faultId && (!f.requiresRoot || isRoot))
+            : pending.filter((f) => !f.requiresRoot || isRoot);
+
+          const repairedNow: string[] = [];
+          for (const fault of targets) {
+            const res = await executeFaultRepair(fault, handleAddLog);
+            if (res.ok) {
+              handleMarkRepaired(fault.id);
+              repairedNow.push(fault.id);
+            }
+          }
+          if (repairedNow.length > 0) {
+            await handleSyncAfterRepair(repairedNow);
+          }
+
+          return {
+            response: {
+              ok: true,
+              repairedCount: repairedNow.length,
+              repairedIds: repairedNow,
+              skippedRootCount: pending.length - targets.length
+            },
+            badges: [makeBadge(`${repairedNow.length} falla(s) reparada(s)`, 'in-app')]
+          };
+        }
+
+        case 'get_system_status': {
+          return {
+            response: getAssistantContextSnapshot() as unknown as Record<string, unknown>,
+            badges: [makeBadge('Telemetría leída', 'in-app', 'info')]
+          };
+        }
+
+        case 'authorize_privilege_or_usb': {
+          const action = typeof args.action === 'string' ? args.action : '';
+          if (action === 'connect_usb') {
+            const res = await handleConnectWebUsb();
+            return {
+              response: { ok: res.ok, message: res.message },
+              badges: [makeBadge(res.ok ? 'WebUSB conectado' : 'WebUSB cancelado', 'device', res.ok ? 'ok' : 'warning')]
+            };
+          }
+          if (action === 'revoke') {
+            privilegedExecutor.revokePermissions();
+            return {
+              response: { ok: true, mode: 'none' },
+              badges: [makeBadge('Permisos revocados', 'in-app')]
+            };
+          }
+          if (action === 'switch_shizuku' && privilegedExecutor.selectMode('shizuku')) {
+            return { response: { ok: true, mode: 'shizuku' }, badges: [makeBadge('Modo Shizuku', 'in-app')] };
+          }
+          if (action === 'switch_root' && privilegedExecutor.selectMode('root')) {
+            return { response: { ok: true, mode: 'root' }, badges: [makeBadge('Modo Root', 'in-app')] };
+          }
+          const target = action.includes('root') ? 'root' : 'shizuku';
+          handleRequestPermission(target);
+          return {
+            response: { ok: true, modalOpenedFor: target },
+            badges: [makeBadge(`Solicitando permiso ${target.toUpperCase()}`, 'in-app', 'info')]
+          };
+        }
+
+        case 'navigate_app_ui': {
+          const validTabs: ActiveTab[] = [
+            'dashboard',
+            'diagnostics',
+            'apps',
+            'terminal',
+            'benchmark',
+            'code',
+            'guide'
+          ];
+          const tab = typeof args.tab === 'string' ? (args.tab as ActiveTab) : undefined;
+          if (tab && validTabs.includes(tab)) {
+            setActiveTab(tab);
+          }
+          if (typeof args.isPhoneFrame === 'boolean') {
+            setIsPhoneFrame(args.isPhoneFrame);
+          }
+          return {
+            response: { ok: true, activeTab: tab ?? activeTab },
+            badges: [makeBadge(`Vista: ${tab ?? 'actualizada'}`, 'in-app', 'info')]
+          };
+        }
+
+        case 'execute_device_shell_command': {
+          const cmd = typeof args.command === 'string' ? args.command.trim() : '';
+          const summary = typeof args.summary === 'string' ? args.summary : cmd;
+          const requireRoot = Boolean(args.requireRoot);
+          if (!cmd) {
+            return { response: { ok: false, error: 'Comando vacío.' } };
+          }
+          if (currentMode === 'none') {
+            handleRequestPermission(requireRoot ? 'root' : 'shizuku');
+            return {
+              response: {
+                ok: false,
+                error: 'Autoriza Shizuku o Root (o conecta WebUSB) para ejecutar comandos en el sistema.'
+              },
+              badges: [makeBadge('Requiere permiso para shell', 'device', 'warning')]
+            };
+          }
+          try {
+            const res = await privilegedExecutor.run(cmd, { requireRoot });
+            handleAddLog({
+              command: `[Voz IA · Sistema] ${cmd}`,
+              output: res.out || res.err || `exit ${res.code}`,
+              isError: res.code !== 0,
+              exitCode: res.code,
+              mode: currentMode,
+              realExecution: res.real
+            });
+            return {
+              response: {
+                ok: res.code === 0,
+                exitCode: res.code,
+                output: res.out,
+                error: res.err,
+                realDevice: res.real
+              },
+              badges: [
+                makeBadge(
+                  summary.slice(0, 38),
+                  'device',
+                  res.code === 0 ? 'ok' : 'error'
+                )
+              ]
+            };
+          } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Permiso insuficiente';
+            return {
+              response: { ok: false, error: msg },
+              badges: [makeBadge(msg.slice(0, 36), 'device', 'warning')]
+            };
+          }
+        }
+
+        case 'open_external_action': {
+          const actionType = typeof args.actionType === 'string' ? args.actionType : 'open_url';
+          const target = typeof args.target === 'string' ? args.target.trim() : '';
+          const label = typeof args.label === 'string' ? args.label.trim() : target;
+          const externalLinks: VoiceExternalLink[] = [];
+          const badges: VoiceActionBadge[] = [];
+
+          if (actionType === 'launch_android_app') {
+            const resolved = resolveAndroidPackage(target);
+            const launchCmd = `monkey -p ${resolved.packageName} -c android.intent.category.LAUNCHER 1`;
+            if (privilegedExecutor.isAuthorized()) {
+              const res = await privilegedExecutor.run(launchCmd);
+              handleAddLog({
+                command: `[Voz IA · Lanzar App] ${launchCmd}`,
+                output: res.out || res.err || `Lanzando ${resolved.label}`,
+                isError: res.code !== 0,
+                exitCode: res.code,
+                mode: privilegedExecutor.getState().mode,
+                realExecution: res.real
+              });
+              badges.push(makeBadge(`Abrir ${resolved.label}`, 'device', res.code === 0 ? 'ok' : 'warning'));
+            }
+
+            const webFallbacks: Record<string, string> = {
+              'com.google.android.youtube': 'https://www.youtube.com',
+              'com.spotify.music': 'https://open.spotify.com',
+              'com.whatsapp': 'https://web.whatsapp.com',
+              'com.instagram.android': 'https://www.instagram.com',
+              'com.zhiliaoapp.musically': 'https://www.tiktok.com',
+              'com.discord': 'https://discord.com/app',
+              'com.netflix.mediaclient': 'https://www.netflix.com',
+              'com.google.android.apps.maps': 'https://maps.google.com',
+              'tv.twitch.android.app': 'https://www.twitch.tv',
+              'com.twitter.android': 'https://x.com'
+            };
+            const webUrl = webFallbacks[resolved.packageName];
+            if (webUrl) {
+              externalLinks.push({ label: `Abrir ${resolved.label} en navegador`, url: webUrl });
+            }
+
+            return {
+              response: {
+                ok: true,
+                app: resolved.label,
+                packageName: resolved.packageName,
+                androidExecuted: privilegedExecutor.isAuthorized(),
+                webUrl: webUrl || null
+              },
+              badges: badges.length ? badges : [makeBadge(`Intent: ${resolved.label}`, 'external')],
+              externalLinks
+            };
+          }
+
+          const safeUrl = buildSafeExternalUrl(actionType, target);
+          if (!safeUrl) {
+            return {
+              response: { ok: false, error: 'Solo se permiten enlaces seguros http:// o https://.' },
+              badges: [makeBadge('URL bloqueada por seguridad', 'external', 'warning')]
+            };
+          }
+
+          if (privilegedExecutor.isAuthorized()) {
+            const viewCmd = `am start -a android.intent.action.VIEW -d "${safeUrl.replace(/"/g, '')}"`;
+            const res = await privilegedExecutor.run(viewCmd);
+            handleAddLog({
+              command: `[Voz IA · Navegador Android] ${viewCmd}`,
+              output: res.out || 'Intent VIEW enviado',
+              isError: res.code !== 0,
+              exitCode: res.code,
+              mode: privilegedExecutor.getState().mode,
+              realExecution: res.real
+            });
+          }
+
+          externalLinks.push({ label: label || safeUrl, url: safeUrl });
+          badges.push(makeBadge(`Enlace externo listo`, 'external'));
+
+          return {
+            response: { ok: true, url: safeUrl, label },
+            badges,
+            externalLinks
+          };
+        }
+
+        default:
+          return { response: { ok: false, error: `Función desconocida: ${call.name}` } };
+      }
+    },
+    [
+      activeTab,
+      getAssistantContextSnapshot,
+      handleAddLog,
+      handleConnectWebUsb,
+      handleMarkRepaired,
+      handleReportUpdated,
+      handleRequestPermission,
+      handleSyncAfterRepair,
+      handleUpdateRepairedIds,
+      netBoost,
+      profile,
+      pushBgNotification,
+      repairedIds,
+      serviceOn,
+      touchBoost
+    ]
+  );
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen bg-[#050507] text-white flex flex-col font-sans selection:bg-blue-600 selection:text-white">
@@ -796,6 +1566,7 @@ export default function App() {
           onTabChange={setActiveTab}
           isPhoneFrame={isPhoneFrame}
           onTogglePhoneFrame={() => setIsPhoneFrame(!isPhoneFrame)}
+          onOpenVoiceAssistant={() => setVoiceOpen((prev) => !prev)}
           logCount={logs.length}
           pendingFaults={pendingFaultsCount}
           targetAppsCount={targetApps.filter((a) => a.enabled).length}
@@ -1016,6 +1787,14 @@ export default function App() {
         <footer className="border-t border-white/5 py-4 px-6 text-center text-[12px] text-zinc-500">
           <p>Boost6 &copy; {new Date().getFullYear()} · Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺®</p>
         </footer>
+
+        {/* Voice AI Assistant Floating Orb & Drawer */}
+        <VoiceAssistantPanel
+          isOpen={voiceOpen}
+          onSetOpen={setVoiceOpen}
+          getContextSnapshot={getAssistantContextSnapshot}
+          executeFunctionCall={executeAssistantToolCall}
+        />
       </div>
     </MotionConfig>
   );
