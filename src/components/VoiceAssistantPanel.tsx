@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   CheckCircle2,
   ExternalLink,
   Mic,
   MicOff,
+  Phone,
+  PhoneOff,
   Send,
   Sparkles,
   Square,
@@ -29,6 +31,7 @@ import {
   requestAssistantTurn,
   speakWithBrowserFallback
 } from '../services/voiceAssistantClient';
+import { LiveSessionState, LiveVoiceSession } from '../services/liveVoiceClient';
 import { CUPERTINO_SPRING, FAST_EASE, SNAPPY_SPRING } from './MotionPrimitives';
 
 export interface ExecutedToolResult {
@@ -49,6 +52,15 @@ function nowTimeStr(): string {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
 }
 
+function appendTranscriptFragment(prev: string, fragment: string): string {
+  const clean = fragment;
+  if (!clean) return prev;
+  if (!prev) return clean.trimStart();
+  const needsSpace =
+    !/\s$/.test(prev) && !/^\s/.test(clean) && !/^[.,!?;:)\]]/.test(clean);
+  return needsSpace ? `${prev} ${clean}` : `${prev}${clean}`;
+}
+
 export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   isOpen,
   onSetOpen,
@@ -59,7 +71,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: '¡Hola! Soy Boost6 Voice AI. Háblame o escríbeme en cualquier idioma y pídeme lo que necesites dentro o fuera de la app.',
+      text: '¡Hola! Soy Boost6 Voice AI. Activa "En vivo" para conversar en tiempo real sin pausas en cualquier idioma, o escríbeme lo que necesites.',
       timestamp: nowTimeStr()
     }
   ]);
@@ -72,6 +84,15 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   const [voiceName, setVoiceName] = useState<AssistantVoiceName>('Kore');
   const [micError, setMicError] = useState<string | null>(null);
 
+  // Real-Time Gemini Live State
+  const [liveActive, setLiveActive] = useState(false);
+  const [liveState, setLiveState] = useState<LiveSessionState>('closed');
+  const [liveMicMuted, setLiveMicMuted] = useState(false);
+  const [liveUserDraft, setLiveUserDraft] = useState('');
+  const [liveAssistantDraft, setLiveAssistantDraft] = useState('');
+  const [livePendingBadges, setLivePendingBadges] = useState<VoiceActionBadge[]>([]);
+  const [livePendingLinks, setLivePendingLinks] = useState<VoiceExternalLink[]>([]);
+
   const geminiHistoryRef = useRef<unknown[]>([]);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -81,18 +102,63 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
+  const liveSessionRef = useRef<LiveVoiceSession | null>(null);
+  const liveUserDraftRef = useRef('');
+  const liveAssistantDraftRef = useRef('');
+  const liveBadgesRef = useRef<VoiceActionBadge[]>([]);
+  const liveLinksRef = useRef<VoiceExternalLink[]>([]);
+  const executeFnRef = useRef(executeFunctionCall);
+  executeFnRef.current = executeFunctionCall;
+  const getContextRef = useRef(getContextSnapshot);
+  getContextRef.current = getContextSnapshot;
+
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isProcessing, liveCaption]);
+  }, [messages, isProcessing, liveCaption, liveUserDraft, liveAssistantDraft, livePendingBadges]);
 
-  useEffect(() => {
-    return () => {
-      stopPlayback();
-      cleanupRecording();
-    };
+  const commitLiveUserDraft = useCallback(() => {
+    const txt = liveUserDraftRef.current.trim();
+    if (!txt) return;
+    liveUserDraftRef.current = '';
+    setLiveUserDraft('');
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `lu-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        role: 'user',
+        text: txt,
+        timestamp: nowTimeStr()
+      }
+    ]);
   }, []);
 
-  const stopPlayback = () => {
+  const commitLiveAssistantDraft = useCallback(() => {
+    const txt = liveAssistantDraftRef.current.trim();
+    const badges = [...liveBadgesRef.current];
+    const links = [...liveLinksRef.current];
+    if (!txt && badges.length === 0 && links.length === 0) return;
+
+    liveAssistantDraftRef.current = '';
+    liveBadgesRef.current = [];
+    liveLinksRef.current = [];
+    setLiveAssistantDraft('');
+    setLivePendingBadges([]);
+    setLivePendingLinks([]);
+
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `la-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        role: 'assistant',
+        text: txt || 'Acción ejecutada en tiempo real.',
+        timestamp: nowTimeStr(),
+        actions: badges.length > 0 ? badges : undefined,
+        externalLinks: links.length > 0 ? links : undefined
+      }
+    ]);
+  }, []);
+
+  const stopPlayback = useCallback(() => {
     if (currentAudioRef.current) {
       currentAudioRef.current.pause();
       currentAudioRef.current.src = '';
@@ -105,10 +171,11 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         // ignore
       }
     }
+    liveSessionRef.current?.stopOutputPlayback();
     setIsSpeaking(false);
-  };
+  }, []);
 
-  const cleanupRecording = () => {
+  const cleanupRecording = useCallback(() => {
     try {
       speechRecRef.current?.stop?.();
     } catch {
@@ -121,6 +188,144 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
       mediaStreamRef.current = null;
     }
     mediaRecorderRef.current = null;
+  }, []);
+
+  const stopLiveConversation = useCallback(() => {
+    if (liveSessionRef.current) {
+      const s = liveSessionRef.current;
+      liveSessionRef.current = null;
+      s.close();
+    }
+    commitLiveUserDraft();
+    commitLiveAssistantDraft();
+    setLiveActive(false);
+    setLiveState('closed');
+    setLiveMicMuted(false);
+    setIsSpeaking(false);
+  }, [commitLiveAssistantDraft, commitLiveUserDraft]);
+
+  useEffect(() => {
+    return () => {
+      stopLiveConversation();
+      stopPlayback();
+      cleanupRecording();
+    };
+  }, [cleanupRecording, stopLiveConversation, stopPlayback]);
+
+  const startLiveConversation = async () => {
+    if (liveActive || isProcessing) return;
+    if (isRecording) stopVoiceRecording();
+    stopPlayback();
+    setMicError(null);
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicError('Tu navegador no permite micrófono en tiempo real. Usa el campo de texto abajo.');
+      return;
+    }
+
+    const session = new LiveVoiceSession({
+      onStateChange: (nextState) => {
+        setLiveState(nextState);
+        setIsSpeaking(nextState === 'speaking');
+      },
+      onInputTranscript: (delta) => {
+        // If AI had an active draft before user started speaking again, commit AI turn first
+        if (liveAssistantDraftRef.current.trim() || liveBadgesRef.current.length > 0) {
+          commitLiveAssistantDraft();
+        }
+        const merged = appendTranscriptFragment(liveUserDraftRef.current, delta);
+        liveUserDraftRef.current = merged;
+        setLiveUserDraft(merged);
+      },
+      onOutputTranscript: (delta) => {
+        if (liveUserDraftRef.current.trim()) {
+          commitLiveUserDraft();
+        }
+        const merged = appendTranscriptFragment(liveAssistantDraftRef.current, delta);
+        liveAssistantDraftRef.current = merged;
+        setLiveAssistantDraft(merged);
+      },
+      onInterrupted: () => {
+        commitLiveAssistantDraft();
+      },
+      onTurnComplete: () => {
+        commitLiveUserDraft();
+        commitLiveAssistantDraft();
+      },
+      onToolCalls: async (calls) => {
+        if (liveUserDraftRef.current.trim()) {
+          commitLiveUserDraft();
+        }
+        const responses: AssistantFunctionResponseItem[] = [];
+        for (const call of calls) {
+          try {
+            const res = await executeFnRef.current(call);
+            if (res.badges && res.badges.length > 0) {
+              liveBadgesRef.current = [...liveBadgesRef.current, ...res.badges];
+              setLivePendingBadges([...liveBadgesRef.current]);
+            }
+            if (res.externalLinks && res.externalLinks.length > 0) {
+              for (const link of res.externalLinks) {
+                if (!liveLinksRef.current.some((x) => x.url === link.url)) {
+                  liveLinksRef.current = [...liveLinksRef.current, link];
+                }
+              }
+              setLivePendingLinks([...liveLinksRef.current]);
+            }
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: res.response
+            });
+          } catch (err) {
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: {
+                ok: false,
+                error: err instanceof Error ? err.message : 'Error ejecutando acción'
+              }
+            });
+          }
+        }
+        liveSessionRef.current?.sendToolResponses(responses);
+      },
+      onGroundingLinks: (links) => {
+        for (const link of links) {
+          if (!liveLinksRef.current.some((x) => x.url === link.url)) {
+            liveLinksRef.current = [...liveLinksRef.current, link];
+          }
+        }
+        setLivePendingLinks([...liveLinksRef.current]);
+      },
+      onError: (msg) => {
+        setMicError(msg);
+      },
+      onClose: () => {
+        liveSessionRef.current = null;
+        commitLiveUserDraft();
+        commitLiveAssistantDraft();
+        setLiveActive(false);
+        setLiveState('closed');
+        setLiveMicMuted(false);
+        setIsSpeaking(false);
+      }
+    });
+
+    session.setSpeakerMuted(voiceMuted);
+    liveSessionRef.current = session;
+    setLiveActive(true);
+    setLiveMicMuted(false);
+
+    try {
+      await session.start(voiceName, getContextRef.current());
+    } catch {
+      session.close();
+      liveSessionRef.current = null;
+      setLiveActive(false);
+      setLiveState('closed');
+      setMicError('Permiso de micrófono requerido para conversar en tiempo real.');
+    }
   };
 
   const speakResponse = async (text: string) => {
@@ -273,13 +478,12 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   };
 
   const startVoiceRecording = async () => {
-    if (isProcessing || isRecording) return;
+    if (isProcessing || isRecording || liveActive) return;
     setMicError(null);
     stopPlayback();
     setLiveCaption('');
     liveCaptionRef.current = '';
 
-    // Optional live captioning via Web Speech API while MediaRecorder records high-quality audio
     const SpeechRecCtor =
       typeof window !== 'undefined'
         ? ((window as unknown as Record<string, unknown>).SpeechRecognition ||
@@ -314,7 +518,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
           setLiveCaption(combined);
         };
         rec.onerror = () => {
-          // Audio MediaRecorder still handles transcription cleanly
+          // MediaRecorder fallback remains active
         };
         rec.start();
         speechRecRef.current = rec;
@@ -398,7 +602,6 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
       return;
     }
 
-    // Fallback when only SpeechRecognition was active
     const caption = liveCaptionRef.current.trim();
     cleanupRecording();
     setLiveCaption('');
@@ -412,21 +615,65 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     const trimmed = inputText.trim();
     if (!trimmed || isProcessing) return;
     setInputText('');
+
+    if (liveActive && liveSessionRef.current) {
+      commitLiveAssistantDraft();
+      const sent = liveSessionRef.current.sendText(trimmed);
+      if (sent) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `u-live-${Date.now()}`,
+            role: 'user',
+            text: trimmed,
+            timestamp: nowTimeStr()
+          }
+        ]);
+        return;
+      }
+    }
+
     void runAssistantConversation({ userText: trimmed });
   };
 
   const handleClearHistory = () => {
     stopPlayback();
     geminiHistoryRef.current = [];
+    liveUserDraftRef.current = '';
+    liveAssistantDraftRef.current = '';
+    liveBadgesRef.current = [];
+    liveLinksRef.current = [];
+    setLiveUserDraft('');
+    setLiveAssistantDraft('');
+    setLivePendingBadges([]);
+    setLivePendingLinks([]);
     setMessages([
       {
         id: `welcome-${Date.now()}`,
         role: 'assistant',
-        text: 'Conversación reiniciada. ¿Qué aplicación agregamos o qué comando ejecutamos?',
+        text: 'Conversación reiniciada. ¿Qué quieres hacer o sobre qué conversamos?',
         timestamp: nowTimeStr()
       }
     ]);
   };
+
+  const statusText = liveActive
+    ? liveState === 'connecting'
+      ? 'Conectando voz en tiempo real...'
+      : liveState === 'speaking'
+      ? 'Hablando en vivo (puedes interrumpir)'
+      : liveState === 'thinking'
+      ? 'Comprendiendo y ejecutando...'
+      : liveMicMuted
+      ? 'En vivo · Micrófono silenciado'
+      : 'En vivo · Escuchando en tiempo real'
+    : isRecording
+    ? 'Escuchando en cualquier idioma...'
+    : isProcessing
+    ? 'Analizando y ejecutando...'
+    : isSpeaking
+    ? 'Hablando respuesta...'
+    : 'Tiempo real · Cualquier idioma y tarea';
 
   return (
     <>
@@ -443,17 +690,21 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
               whileTap={{ scale: 0.94 }}
               transition={CUPERTINO_SPRING}
               onClick={() => onSetOpen(true)}
-              className="group relative flex items-center gap-2.5 pl-3.5 pr-4 py-3 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-2xl shadow-blue-600/35 border border-white/20 cursor-pointer transform-gpu"
+              className={`group relative flex items-center gap-2.5 pl-3.5 pr-4 py-3 rounded-full text-white shadow-2xl border border-white/20 cursor-pointer transform-gpu ${
+                liveActive
+                  ? 'bg-gradient-to-r from-emerald-600 to-teal-600 shadow-emerald-600/40'
+                  : 'bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 shadow-blue-600/35'
+              }`}
               aria-label="Abrir asistente de voz IA"
             >
               <span className="relative flex items-center justify-center w-6 h-6 rounded-full bg-white/15">
                 <Mic className="w-3.5 h-3.5 text-white" />
-                {isSpeaking && (
+                {(isSpeaking || liveActive) && (
                   <span className="absolute inset-0 rounded-full animate-ping bg-emerald-400/50" />
                 )}
               </span>
               <span className="text-[13px] font-semibold tracking-tight whitespace-nowrap">
-                Voz IA
+                {liveActive ? 'En Vivo' : 'Voz IA'}
               </span>
             </motion.button>
           )}
@@ -468,21 +719,27 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 20, scale: 0.96 }}
             transition={CUPERTINO_SPRING}
-            className="fixed bottom-4 right-4 z-50 w-[min(94vw,440px)] h-[min(82vh,640px)] rounded-3xl bg-[#0F1117]/95 backdrop-blur-2xl border border-white/15 shadow-2xl flex flex-col overflow-hidden transform-gpu"
+            className="fixed bottom-4 right-4 z-50 w-[min(94vw,450px)] h-[min(84vh,660px)] rounded-3xl bg-[#0F1117]/95 backdrop-blur-2xl border border-white/15 shadow-2xl flex flex-col overflow-hidden transform-gpu"
           >
             {/* Header */}
             <div className="px-4 py-3.5 border-b border-white/[0.08] bg-white/[0.02] flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div
                   className={`w-9 h-9 rounded-2xl flex items-center justify-center border shrink-0 transition-colors ${
-                    isRecording
+                    liveActive
+                      ? liveState === 'speaking'
+                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300'
+                        : 'bg-teal-500/20 border-teal-400/50 text-teal-300'
+                      : isRecording
                       ? 'bg-rose-500/20 border-rose-500/40 text-rose-300'
                       : isSpeaking
                       ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
                       : 'bg-blue-600/20 border-blue-500/40 text-blue-300'
                   }`}
                 >
-                  {isRecording ? (
+                  {liveActive ? (
+                    <Phone className="w-4 h-4 animate-pulse" />
+                  ) : isRecording ? (
                     <Mic className="w-4 h-4 animate-pulse" />
                   ) : isSpeaking ? (
                     <Volume2 className="w-4 h-4 animate-pulse" />
@@ -491,18 +748,17 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   )}
                 </div>
                 <div className="min-w-0">
-                  <h2 className="text-[14.5px] font-bold text-white truncate">
-                    Boost6 Voice AI
-                  </h2>
-                  <p className="text-[11px] text-zinc-400 truncate">
-                    {isRecording
-                      ? 'Escuchando en cualquier idioma...'
-                      : isProcessing
-                      ? 'Analizando y ejecutando...'
-                      : isSpeaking
-                      ? 'Hablando respuesta...'
-                      : 'Cualquier idioma · Dentro y fuera'}
-                  </p>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-[14.5px] font-bold text-white truncate">
+                      Boost6 Voice AI
+                    </h2>
+                    {liveActive && (
+                      <span className="px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-[9.5px] font-mono font-bold text-emerald-300 uppercase">
+                        Live
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-zinc-400 truncate">{statusText}</p>
                 </div>
               </div>
 
@@ -510,8 +766,9 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 <select
                   aria-label="Voz del asistente"
                   value={voiceName}
+                  disabled={liveActive}
                   onChange={(e) => setVoiceName(e.target.value as AssistantVoiceName)}
-                  className="px-2 py-1 rounded-lg bg-zinc-900 border border-white/10 text-[11px] font-medium text-zinc-200 focus:outline-none focus:border-blue-500 cursor-pointer"
+                  className="px-2 py-1 rounded-lg bg-zinc-900 border border-white/10 text-[11px] font-medium text-zinc-200 focus:outline-none focus:border-blue-500 cursor-pointer disabled:opacity-50"
                 >
                   <option value="Kore">Voz Kore</option>
                   <option value="Puck">Voz Puck</option>
@@ -523,8 +780,10 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (!voiceMuted) stopPlayback();
-                    setVoiceMuted(!voiceMuted);
+                    const nextMuted = !voiceMuted;
+                    if (nextMuted) stopPlayback();
+                    liveSessionRef.current?.setSpeakerMuted(nextMuted);
+                    setVoiceMuted(nextMuted);
                   }}
                   title={voiceMuted ? 'Activar voz del asistente' : 'Silenciar voz'}
                   className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-300 transition-colors cursor-pointer"
@@ -579,7 +838,6 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   >
                     <p>{msg.text}</p>
 
-                    {/* Action badges */}
                     {msg.actions && msg.actions.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
                         {msg.actions.map((act) => (
@@ -608,7 +866,6 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Safe External Action Cards */}
                     {msg.externalLinks && msg.externalLinks.length > 0 && (
                       <div className="mt-2 space-y-1.5">
                         {msg.externalLinks.map((link, idx) => (
@@ -632,12 +889,71 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 </motion.div>
               ))}
 
-              {/* Live recording caption / processing indicator */}
+              {/* Real-time streaming user draft */}
+              {liveUserDraft && (
+                <div className="flex flex-col items-end">
+                  <div className="max-w-[88%] rounded-2xl rounded-br-md px-3.5 py-2.5 text-[13px] leading-relaxed bg-blue-600/80 border border-blue-400/40 text-white">
+                    <p>{liveUserDraft}</p>
+                  </div>
+                </div>
+              )}
+
+              {/* Real-time streaming assistant draft */}
+              {(liveAssistantDraft || livePendingBadges.length > 0 || livePendingLinks.length > 0) && (
+                <div className="flex flex-col items-start">
+                  <div className="max-w-[88%] rounded-2xl rounded-bl-md px-3.5 py-2.5 text-[13px] leading-relaxed bg-[#171A22] border border-emerald-500/35 text-zinc-100">
+                    {liveAssistantDraft && <p>{liveAssistantDraft}</p>}
+                    {livePendingBadges.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
+                        {livePendingBadges.map((act) => (
+                          <span
+                            key={act.id}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                          >
+                            <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                            <span>{act.label}</span>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {livePendingLinks.length > 0 && (
+                      <div className="mt-2 space-y-1.5">
+                        {livePendingLinks.map((link, idx) => (
+                          <a
+                            key={`${link.url}-${idx}`}
+                            href={link.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/35 text-[12px] font-semibold text-blue-200 transition-colors"
+                          >
+                            <span className="truncate">{link.label}</span>
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {liveActive && !liveUserDraft && !liveAssistantDraft && (
+                <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-[12px] text-emerald-200 flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
+                  <span className="flex-1">
+                    {liveState === 'connecting'
+                      ? 'Abriendo canal de voz bidireccional...'
+                      : liveMicMuted
+                      ? 'Micrófono pausado. Actívalo o escribe para continuar.'
+                      : 'Conversación en vivo lista. Háblame naturalmente en cualquier momento.'}
+                  </span>
+                </div>
+              )}
+
               {isRecording && (
                 <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-[12.5px] text-rose-200 flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-ping shrink-0" />
                   <span className="flex-1">
-                    {liveCaption ? `"${liveCaption}"` : 'Habla ahora... pulsa Detener al terminar.'}
+                    {liveCaption ? `"${liveCaption}"` : 'Habla ahora... pulsa Enviar al terminar.'}
                   </span>
                 </div>
               )}
@@ -645,7 +961,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
               {isProcessing && (
                 <div className="p-3 rounded-2xl bg-blue-600/10 border border-blue-500/25 text-[12px] text-blue-200 flex items-center gap-2">
                   <Sparkles className="w-4 h-4 animate-spin text-blue-400 shrink-0" />
-                  <span>Ejecutando orden con Boost6 Voice AI...</span>
+                  <span>Comprendiendo y ejecutando con Boost6 Voice AI...</span>
                 </div>
               )}
 
@@ -669,15 +985,19 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
               </div>
             )}
 
-            {/* Bottom Input & Voice Bar */}
-            <div className="p-3 border-t border-white/[0.08] bg-black/45 space-y-2.5">
-              <form onSubmit={handleSubmitText} className="flex items-center gap-2">
+            {/* Bottom Input & Real-Time Voice Bar */}
+            <div className="p-3 border-t border-white/[0.08] bg-black/45 space-y-2">
+              <form onSubmit={handleSubmitText} className="flex items-center gap-1.5">
                 <input
                   type="text"
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   disabled={isProcessing || isRecording}
-                  placeholder="Habla o escribe en cualquier idioma..."
+                  placeholder={
+                    liveActive
+                      ? 'O escribe dentro de la llamada...'
+                      : 'Habla o escribe cualquier petición...'
+                  }
                   className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-zinc-900 border border-white/10 text-[13px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
 
@@ -692,28 +1012,75 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   <Send className="w-4 h-4" />
                 </motion.button>
 
+                {liveActive ? (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.92 }}
+                    transition={SNAPPY_SPRING}
+                    onClick={() => {
+                      const next = !liveMicMuted;
+                      setLiveMicMuted(next);
+                      liveSessionRef.current?.setMicMuted(next);
+                    }}
+                    aria-label={liveMicMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
+                    title={liveMicMuted ? 'Activar micrófono' : 'Silenciar micrófono'}
+                    className={`p-2.5 rounded-2xl border transition-colors cursor-pointer shrink-0 ${
+                      liveMicMuted
+                        ? 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+                        : 'bg-zinc-800 hover:bg-zinc-700 border-white/10 text-zinc-100'
+                    }`}
+                  >
+                    {liveMicMuted ? (
+                      <MicOff className="w-4 h-4" />
+                    ) : (
+                      <Mic className="w-4 h-4 text-emerald-400" />
+                    )}
+                  </motion.button>
+                ) : (
+                  <motion.button
+                    type="button"
+                    whileTap={{ scale: 0.92 }}
+                    transition={SNAPPY_SPRING}
+                    disabled={isProcessing}
+                    onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
+                    aria-label={isRecording ? 'Detener y enviar voz' : 'Nota de voz'}
+                    title={isRecording ? 'Detener y enviar nota de voz' : 'Enviar nota de voz'}
+                    className={`p-2.5 rounded-2xl border transition-colors cursor-pointer shrink-0 ${
+                      isRecording
+                        ? 'bg-rose-600 hover:bg-rose-500 border-rose-400 text-white'
+                        : 'bg-zinc-800 hover:bg-zinc-700 border-white/10 text-zinc-200'
+                    } disabled:opacity-45`}
+                  >
+                    {isRecording ? (
+                      <Square className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </motion.button>
+                )}
+
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.92 }}
                   transition={SNAPPY_SPRING}
-                  disabled={isProcessing}
-                  onClick={isRecording ? stopVoiceRecording : startVoiceRecording}
-                  aria-label={isRecording ? 'Detener y enviar voz' : 'Hablar por micrófono'}
-                  className={`px-3.5 py-2.5 rounded-2xl font-semibold text-[12.5px] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-lg ${
-                    isRecording
+                  disabled={isProcessing || isRecording}
+                  onClick={liveActive ? stopLiveConversation : startLiveConversation}
+                  aria-label={liveActive ? 'Terminar conversación en vivo' : 'Conversar en tiempo real'}
+                  className={`px-3 py-2.5 rounded-2xl font-semibold text-[12px] flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 shadow-lg ${
+                    liveActive
                       ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-rose-600/30'
-                      : 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/25'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-emerald-600/25'
                   } disabled:opacity-45`}
                 >
-                  {isRecording ? (
+                  {liveActive ? (
                     <>
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span>Enviar</span>
+                      <PhoneOff className="w-3.5 h-3.5" />
+                      <span>Colgar</span>
                     </>
                   ) : (
                     <>
-                      <Mic className="w-4 h-4" />
-                      <span>Hablar</span>
+                      <Phone className="w-3.5 h-3.5" />
+                      <span>En vivo</span>
                     </>
                   )}
                 </motion.button>

@@ -1,14 +1,21 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
 import {
+  Behavior,
+  FunctionResponseScheduling,
   GoogleGenAI,
+  Modality,
   ThinkingLevel,
   Type,
   type Content,
-  type FunctionDeclaration
+  type FunctionDeclaration,
+  type LiveServerMessage,
+  type Session
 } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -379,25 +386,93 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
   }
 ];
 
-function buildSystemInstruction(context: Record<string, unknown> | undefined): string {
+const LIVE_WEB_RESEARCH_TOOL: FunctionDeclaration = {
+  name: 'web_research',
+  behavior: Behavior.NON_BLOCKING,
+  description:
+    'Searches Google Search in real time for live news, weather, sports, facts, prices, tutorials, troubleshooting, or any up-to-date information outside the app.',
+  parameters: {
+    type: Type.OBJECT,
+    properties: {
+      query: {
+        type: Type.STRING,
+        description: 'Concise web search query in the best language for accurate results.'
+      }
+    },
+    required: ['query']
+  }
+};
+
+const LIVE_TOOLS: FunctionDeclaration[] = [
+  ...ASSISTANT_TOOLS.map((tool) => ({
+    ...tool,
+    behavior: Behavior.NON_BLOCKING
+  })),
+  LIVE_WEB_RESEARCH_TOOL
+];
+
+function buildSystemInstruction(
+  context: Record<string, unknown> | undefined,
+  isLiveVoice = false
+): string {
   const safeContext = context ? JSON.stringify(context) : '{}';
   return [
-    'You are Boost6 Voice AI, a universal, multilingual voice assistant built into Boost6 (Optimizer by Seis6 Team).',
-    'Core capabilities & comprehension rules:',
-    '1. ANY LANGUAGE & ANY PRONUNCIATION: Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, Tagalog, etc.), any regional accent, slang, code-switching (e.g., Spanglish), or phonetic/misheard speech-to-text transcripts (for example: "fri fayer" / "free faya" = Free Fire, "guatsap" / "wasap" = WhatsApp, "yutu" / "yutub" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "feisbuk" = Facebook, "tiktoc" = TikTok, "meincraft" = Minecraft, "roblocks" = Roblox, "optimaisa" / "otimiza" = optimize). Always infer the user\'s true intent even if speech-to-text transcribed words phonetically or with errors.',
-    '2. REPLY IN THE USER\'S LANGUAGE: Always respond in the exact same language (and natural tone) the user used in their latest message, unless they explicitly ask you to translate or reply in another language. Keep spoken replies concise, clear, natural (2-3 sentences max, no heavy markdown or long code blocks unless asked to copy/show text).',
-    '3. DO ANYTHING THE USER ASKS (IN-APP & OUT-OF-APP):',
-    '   - App optimization & device boosting: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
-    '   - System & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
-    '   - General tasks & real-time knowledge: answer any question, use Google Search grounding for live facts/weather/news/sports, translate between any languages, solve math, write texts/messages/emails/code (and optionally copy or share them with `device_and_productivity_action` if useful).',
-    '4. MULTI-STEP EXECUTION: If the user asks for multiple actions in one phrase, invoke ALL corresponding tool calls together.',
+    'You are Boost6 Voice AI, a deeply intelligent, real-time conversational & universal voice assistant built into Boost6 (Optimizer by Seis6 Team).',
+    'Core comprehension & conversation rules:',
+    '1. DEEP INTENT COMPREHENSION (ANY LANGUAGE, ANY ACCENT, ANY STYLE): Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, etc.), regional dialect, slang, colloquial expressions, indirect/implicit wishes, or phonetic/misheard speech-to-text transcripts (e.g., "fri fayer" = Free Fire, "guatsap" = WhatsApp, "yutu" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "mi cel está hirviendo" = cool down device / run thermal guard & deep clean, "no se me traba / va lag" = optimize game/CPU extreme/deep clean, "estoy aburrido" = converse naturally and suggest games/music/activities). Infer what the user REALLY wants even from incomplete, casual, or noisy phrases.',
+    '2. NATURAL REAL-TIME CONVERSATION: Talk naturally like a sharp, warm, attentive human companion in a live conversation. Always reply in the exact language and tone the user uses (unless they ask to translate or switch languages).',
+    isLiveVoice
+      ? '   - In live voice mode: speak naturally, conversationally, and concisely (1-3 crisp spoken sentences without markdown bullets, asterisks, or raw code syntax unless reading something specific). If an action succeeds, confirm it briefly and stay engaged for follow-ups.'
+      : '   - Keep replies concise, natural, and conversational (2-3 sentences max, avoid heavy markdown unless requested).',
+    '3. EXECUTE EVERYTHING REQUESTED (IN-APP, SYSTEM, & OUT-OF-APP):',
+    '   - Optimization & Boost6 controls: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
+    '   - Device & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
+    '   - Live knowledge, reasoning, creative help & conversation: answer any question, use Google Search / `web_research` for live facts/weather/news/sports, brainstorm ideas, translate, tutor, write messages/emails/code, or simply chat naturally about anything.',
+    '4. PROACTIVE MULTI-STEP EXECUTION: If one user desire implies multiple steps (e.g., "prepárame el teléfono para jugar Free Fire sin lag"), execute ALL helpful tools together (`add_background_app`, `set_cpu_profile` extreme, `toggle_network_boost`, `run_deep_clean`) instead of asking unnecessarily.',
     '',
     `Real-time Boost6 & device context: ${safeContext}`
   ].join('\n');
 }
 
+async function runLiveWebResearch(
+  ai: GoogleGenAI,
+  query: string
+): Promise<{ summary: string; links: Array<{ label: string; url: string }> }> {
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: query,
+    config: {
+      systemInstruction:
+        'Provide a concise, factual, up-to-date summary answering the query using Google Search results so a voice assistant can speak it naturally.',
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      tools: [{ googleSearch: {} }]
+    }
+  });
+  const chunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const links = chunks
+    .map((chunk) => {
+      const uri = chunk?.web?.uri;
+      const title = chunk?.web?.title;
+      if (typeof uri === 'string' && (uri.startsWith('https://') || uri.startsWith('http://'))) {
+        return {
+          label: typeof title === 'string' && title.trim() ? title.trim() : uri,
+          url: uri
+        };
+      }
+      return null;
+    })
+    .filter((x): x is { label: string; url: string } => x !== null)
+    .slice(0, 4);
+
+  return {
+    summary: (response.text ?? '').trim() || 'No encontré resultados actualizados en este momento.',
+    links
+  };
+}
+
 async function createServer() {
   const app = express();
+  const httpServer = http.createServer(app);
   const isProd = process.env.NODE_ENV === 'production';
 
   app.use(express.json({ limit: '12mb' }));
@@ -509,8 +584,8 @@ async function createServer() {
         model: 'gemini-4-hydrogen',
         contents: conversationContents,
         config: {
-          systemInstruction: buildSystemInstruction(body.context),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          systemInstruction: buildSystemInstruction(body.context, false),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
           tools: [
             { googleSearch: {} },
             { functionDeclarations: ASSISTANT_TOOLS }
@@ -628,6 +703,256 @@ async function createServer() {
     }
   });
 
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
+
+  wss.on('connection', (clientWs: WebSocket) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      if (clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(
+          JSON.stringify({
+            type: 'error',
+            message: 'Falta configurar GEMINI_API_KEY en Settings > Secrets para activar la conversación en vivo.'
+          })
+        );
+        clientWs.close();
+      }
+      return;
+    }
+
+    let session: Session | null = null;
+    let isClosed = false;
+    let connecting = false;
+    const pendingAudioBeforeReady: string[] = [];
+
+    const safeSend = (payload: Record<string, unknown>) => {
+      if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
+        clientWs.send(JSON.stringify(payload));
+      }
+    };
+
+    const connectLiveSession = async (
+      voiceName: string,
+      context: Record<string, unknown> | undefined
+    ) => {
+      if (connecting || session || isClosed) return;
+      connecting = true;
+      const safeVoice = ALLOWED_VOICES.has(voiceName) ? voiceName : 'Kore';
+
+      try {
+        const liveSession = await ai.live.connect({
+          model: 'gemini-3.8-live-extended-thinking',
+          config: {
+            responseModalities: [Modality.AUDIO],
+            thinkingConfig: {
+              thinkingLevel: ThinkingLevel.LOW
+            },
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: safeVoice }
+              }
+            },
+            inputAudioTranscription: {},
+            outputAudioTranscription: {},
+            tools: [{ functionDeclarations: LIVE_TOOLS }],
+            systemInstruction: buildSystemInstruction(context, true)
+          },
+          callbacks: {
+            onopen: () => {
+              safeSend({ type: 'ready' });
+            },
+            onmessage: (message: LiveServerMessage) => {
+              const sc = message.serverContent;
+              if (sc?.inputTranscription?.text) {
+                safeSend({ type: 'input_transcript', text: sc.inputTranscription.text });
+              }
+              if (sc?.outputTranscription?.text) {
+                safeSend({ type: 'output_transcript', text: sc.outputTranscription.text });
+              }
+              if (sc?.interrupted) {
+                safeSend({ type: 'interrupted' });
+              }
+              if (sc?.turnComplete) {
+                safeSend({ type: 'turn_complete' });
+              }
+              if (sc?.interactionStatus) {
+                safeSend({ type: 'interaction_status', status: sc.interactionStatus });
+              }
+              for (const part of sc?.modelTurn?.parts ?? []) {
+                if (part.inlineData?.data) {
+                  safeSend({ type: 'audio', data: part.inlineData.data });
+                }
+              }
+
+              const calls = message.toolCall?.functionCalls ?? [];
+              if (calls.length > 0) {
+                const clientCalls: Array<{
+                  id?: string;
+                  name: string;
+                  args: Record<string, unknown>;
+                }> = [];
+
+                for (const fc of calls) {
+                  const name = fc.name ?? '';
+                  const args = (fc.args ?? {}) as Record<string, unknown>;
+                  if (name === 'web_research') {
+                    const query = typeof args.query === 'string' ? args.query.trim() : '';
+                    void (async () => {
+                      try {
+                        const research = await runLiveWebResearch(ai, query || 'latest information');
+                        if (research.links.length > 0) {
+                          safeSend({ type: 'grounding_links', links: research.links });
+                        }
+                        session?.sendToolResponse({
+                          functionResponses: [
+                            {
+                              id: fc.id,
+                              name: 'web_research',
+                              response: { summary: research.summary, links: research.links },
+                              scheduling: FunctionResponseScheduling.WHEN_IDLE
+                            }
+                          ]
+                        });
+                      } catch (err) {
+                        session?.sendToolResponse({
+                          functionResponses: [
+                            {
+                              id: fc.id,
+                              name: 'web_research',
+                              response: {
+                                error: err instanceof Error ? err.message : 'Search error'
+                              },
+                              scheduling: FunctionResponseScheduling.WHEN_IDLE
+                            }
+                          ]
+                        });
+                      }
+                    })();
+                  } else if (name) {
+                    clientCalls.push({ id: fc.id, name, args });
+                  }
+                }
+
+                if (clientCalls.length > 0) {
+                  safeSend({ type: 'tool_calls', calls: clientCalls });
+                }
+              }
+            },
+            onerror: (ev) => {
+              safeSend({
+                type: 'error',
+                message: ev?.message || 'Error en la sesión de voz en tiempo real.'
+              });
+            },
+            onclose: () => {
+              if (!isClosed) {
+                safeSend({ type: 'closed' });
+              }
+            }
+          }
+        });
+
+        if (isClosed) {
+          try {
+            liveSession.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        session = liveSession;
+        safeSend({ type: 'ready' });
+        while (pendingAudioBeforeReady.length > 0) {
+          const chunk = pendingAudioBeforeReady.shift();
+          if (chunk) {
+            liveSession.sendRealtimeInput({
+              audio: { data: chunk, mimeType: 'audio/pcm;rate=16000' }
+            });
+          }
+        }
+      } catch (err) {
+        const mapped = mapGeminiError(err);
+        safeSend({ type: 'error', message: mapped.message });
+      } finally {
+        connecting = false;
+      }
+    };
+
+    const autoInitTimer = setTimeout(() => {
+      if (!session && !connecting && !isClosed) {
+        void connectLiveSession('Kore', undefined);
+      }
+    }, 1200);
+
+    clientWs.on('message', (rawData) => {
+      try {
+        const msg = JSON.parse(rawData.toString()) as {
+          type?: string;
+          voiceName?: string;
+          context?: Record<string, unknown>;
+          data?: string;
+          text?: string;
+          responses?: Array<{
+            id?: string;
+            name: string;
+            response: Record<string, unknown>;
+          }>;
+        };
+
+        if (msg.type === 'setup') {
+          clearTimeout(autoInitTimer);
+          void connectLiveSession(msg.voiceName || 'Kore', msg.context);
+          return;
+        }
+
+        if (msg.type === 'audio' && typeof msg.data === 'string' && msg.data.length > 0) {
+          if (session) {
+            session.sendRealtimeInput({
+              audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' }
+            });
+          } else {
+            if (pendingAudioBeforeReady.length < 30) {
+              pendingAudioBeforeReady.push(msg.data);
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
+          if (session) {
+            session.sendRealtimeInput({ text: msg.text.trim() });
+          }
+          return;
+        }
+
+        if (msg.type === 'tool_response' && Array.isArray(msg.responses) && session) {
+          session.sendToolResponse({
+            functionResponses: msg.responses.map((r) => ({
+              id: r.id,
+              name: r.name,
+              response: r.response,
+              scheduling: FunctionResponseScheduling.WHEN_IDLE
+            }))
+          });
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    });
+
+    clientWs.on('close', () => {
+      isClosed = true;
+      clearTimeout(autoInitTimer);
+      try {
+        session?.close();
+      } catch {
+        // ignore
+      }
+      session = null;
+    });
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -646,7 +971,7 @@ async function createServer() {
   }
 
   const port = Number(process.env.PORT) || 3000;
-  app.listen(port, '0.0.0.0', () => {
+  httpServer.listen(port, '0.0.0.0', () => {
     console.log(`Boost6 full-stack server running on http://0.0.0.0:${port}`);
   });
 }
