@@ -73,7 +73,7 @@ export default function App() {
   const [profile, setProfile] = useState<CpuProfile>('balanced');
   const [netBoost, setNetBoost] = useState(false);
   const [touchBoost, setTouchBoost] = useState(false);
-  const [serviceOn, setServiceOn] = useState(false);
+  const [serviceOn, setServiceOn] = useState(true);
   const [repairedIds, setRepairedIds] = useState<Set<string>>(() => new Set());
   const [healthScore, setHealthScore] = useState<number>(60);
   const [pendingFaultsCount, setPendingFaultsCount] = useState<number>(5);
@@ -87,7 +87,7 @@ export default function App() {
     fixesCount: 0,
     ramFreedTotalMb: 0,
     thermalDropsCount: 0,
-    lastAction: 'En espera de activación',
+    lastAction: 'Reducción continua RAM + °C activa',
     lastRunAt: null
   });
   const [notifications, setNotifications] = useState<BackgroundNotificationItem[]>([]);
@@ -97,6 +97,7 @@ export default function App() {
   metricsRef.current = metrics;
   const guardianBusyRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastNotifByCatRef = useRef<Record<string, number>>({});
 
   useEffect(() => {
     return privilegedExecutor.subscribe(setPrivState);
@@ -161,15 +162,22 @@ export default function App() {
           targetGov = 'schedutil';
         }
 
+        const ramGain = serviceOn && guardianConfig.autoRamGuard ? 85 : 0;
+        const maxFreeTarget = Math.round(prev.totalMb * 0.78);
+        const rawAvail = Math.round(prev.availMb + jitter + ramGain);
         const newAvail = Math.max(
           1200,
-          Math.min(prev.totalMb - 700, Math.round(prev.availMb + jitter + (serviceOn ? 35 : 0)))
+          Math.min(maxFreeTarget, prev.totalMb - 700, rawAvail)
         );
-        const coolingBias = serviceOn ? -0.35 : 0;
+        const newZram =
+          serviceOn && guardianConfig.autoRamGuard
+            ? Math.max(96, Math.round(prev.zramUsedMb * 0.88))
+            : prev.zramUsedMb;
+        const coolingBias = serviceOn && guardianConfig.autoThermalGuard ? -3.4 : 0;
         const newTemp = +(
           Math.max(
-            28,
-            Math.min(65, prev.tempC * 0.9 + (baseTemp + tempDelta + coolingBias) * 0.1)
+            29.5,
+            Math.min(65, prev.tempC * 0.85 + (baseTemp + tempDelta + coolingBias) * 0.15)
           )
         ).toFixed(1);
         const cpuUsage = Math.round(
@@ -186,6 +194,7 @@ export default function App() {
         return {
           ...prev,
           availMb: newAvail,
+          zramUsedMb: newZram,
           tempC: newTemp,
           governor: targetGov,
           cpuUsagePct: cpuUsage,
@@ -196,7 +205,16 @@ export default function App() {
     }, 2500);
 
     return () => clearInterval(timer);
-  }, [profile, touchBoost, netBoost, serviceOn, privState.mode, privState.transport]);
+  }, [
+    profile,
+    touchBoost,
+    netBoost,
+    serviceOn,
+    guardianConfig.autoRamGuard,
+    guardianConfig.autoThermalGuard,
+    privState.mode,
+    privState.transport
+  ]);
 
   const handleReportUpdated = useCallback((report: DiagnosticReport) => {
     setHealthScore(report.healthScore);
@@ -399,7 +417,7 @@ export default function App() {
     }
   }, []);
 
-  // Autonomous Background Guardian Loop: fixes faults, lowers RAM pressure, and cools SoC temperature
+  // Continuous Autonomous Guardian Loop: always lowers RAM consumption & SoC temperature and repairs faults
   const runBackgroundGuardianCycle = useCallback(async () => {
     const mode = privilegedExecutor.getState().mode;
     if (!serviceOn || mode === 'none' || guardianBusyRef.current) return;
@@ -409,14 +427,25 @@ export default function App() {
       const m = metricsRef.current;
       const availRatio = m.totalMb > 0 ? m.availMb / m.totalMb : 0.4;
       const isRoot = mode === 'root';
+      const nowMs = Date.now();
+      const shouldNotifyCategory = (cat: string, cooldownMs = 20000) => {
+        const last = lastNotifByCatRef.current[cat] ?? 0;
+        if (nowMs - last >= cooldownMs) {
+          lastNotifByCatRef.current[cat] = nowMs;
+          return true;
+        }
+        return false;
+      };
+
       const actions: string[] = [];
       let freedMbNow = 0;
       let thermalDropsNow = 0;
       let fixesNow = 0;
 
-      // 1. RAM Guardian (< 32% free or ZRAM > 1300 MB)
-      if (guardianConfig.autoRamGuard && (availRatio < 0.32 || m.zramUsedMb > 1300)) {
-        const ramCmds = isRoot
+      // 1. Continuous RAM & ZRAM Reducer (keeps memory consumption continuously low)
+      if (guardianConfig.autoRamGuard && (availRatio < 0.72 || m.zramUsedMb > 360)) {
+        const deepSweep = isRoot && (availRatio < 0.55 || m.zramUsedMb > 700);
+        const ramCmds = deepSweep
           ? [
               'pm trim-caches 999G',
               'am kill-all',
@@ -430,47 +459,49 @@ export default function App() {
           });
           handleAddLog({
             command: `[Guardián RAM] ${cmd}`,
-            output: res.out || res.err || 'Memoria optimizada en segundo plano',
+            output: res.out || res.err || 'Memoria optimizada continuamente',
             isError: res.code !== 0,
             exitCode: res.code,
             mode,
             realExecution: res.real
           });
         }
-        freedMbNow += isRoot ? 1150 : 680;
+        freedMbNow += deepSweep ? 620 : 280;
         fixesNow += 1;
-        actions.push(`RAM liberada (+${freedMbNow} MB)`);
+        actions.push(`RAM -${freedMbNow} MB consumo`);
         if (!privilegedExecutor.isRealAdbConnected()) {
           setMetrics((prev) => ({
             ...prev,
-            availMb: Math.min(prev.totalMb - 700, prev.availMb + freedMbNow),
-            zramUsedMb: isRoot ? Math.max(96, Math.round(prev.zramUsedMb * 0.35)) : prev.zramUsedMb
+            availMb: Math.min(Math.round(prev.totalMb * 0.78), prev.availMb + freedMbNow),
+            zramUsedMb: deepSweep ? Math.max(64, Math.round(prev.zramUsedMb * 0.5)) : Math.max(96, Math.round(prev.zramUsedMb * 0.8))
           }));
         }
-        handleUpdateRepairedIds(isRoot ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']);
-        pushBgNotification({
-          title: `RAM optimizada (+${freedMbNow} MB)`,
-          body: isRoot
-            ? 'Cachés DEX, procesos y drop_caches Linux depurados en 2º plano.'
-            : 'Cachés y procesos en segundo plano liberados automáticamente.',
-          category: 'ram'
-        });
+        handleUpdateRepairedIds(deepSweep ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']);
+        if (shouldNotifyCategory('ram')) {
+          pushBgNotification({
+            title: `Consumo RAM reducido (+${freedMbNow} MB libres)`,
+            body: deepSweep
+              ? 'Cachés DEX, procesos y drop_caches Linux depurados continuamente.'
+              : 'Procesos y cachés limpiados en segundo plano para mantener RAM baja.',
+            category: 'ram'
+          });
+        }
       }
 
-      // 2. Thermal Guardian (>= 40.5°C)
-      if (guardianConfig.autoThermalGuard && m.tempC >= 40.5) {
+      // 2. Continuous Thermal Cooling Guard (actively cools whenever >= 33.5°C)
+      if (guardianConfig.autoThermalGuard && m.tempC >= 33.5) {
         const coolCmds = [
           'am kill-all',
           'pm trim-caches 999G',
           'settings put global wifi_scan_throttle_enabled 1'
         ];
         if (isRoot) {
-          const coolGov = m.tempC >= 43.5 ? 'powersave' : 'schedutil';
+          const coolGov = m.tempC >= 39.0 ? 'powersave' : 'schedutil';
           coolCmds.push(
             `for c in /sys/devices/system/cpu/cpufreq/policy*; do [ -w "$c/scaling_governor" ] && echo ${coolGov} > "$c/scaling_governor"; done`
           );
-          if (profile === 'extreme') {
-            setProfile(m.tempC >= 43.5 ? 'saver' : 'balanced');
+          if (profile === 'extreme' && m.tempC >= 37.5) {
+            setProfile(m.tempC >= 39.5 ? 'saver' : 'balanced');
           }
         }
         for (const cmd of coolCmds) {
@@ -479,7 +510,7 @@ export default function App() {
           });
           handleAddLog({
             command: `[Guardián Térmico] ${cmd}`,
-            output: res.out || res.err || 'Enfriamiento térmico aplicado',
+            output: res.out || res.err || 'Enfriamiento continuo aplicado',
             isError: res.code !== 0,
             exitCode: res.code,
             mode,
@@ -488,22 +519,24 @@ export default function App() {
         }
         thermalDropsNow += 1;
         fixesNow += 1;
-        actions.push('Enfriamiento térmico activo');
+        actions.push(`SoC enfriándose (${m.tempC.toFixed(1)}°C)`);
         if (!privilegedExecutor.isRealAdbConnected()) {
           setMetrics((prev) => ({
             ...prev,
-            tempC: Math.max(33.2, +(prev.tempC - 2.9).toFixed(1)),
-            governor: isRoot ? (m.tempC >= 43.5 ? 'powersave' : 'schedutil') : prev.governor
+            tempC: Math.max(30.2, +(prev.tempC - 1.4).toFixed(1)),
+            governor: isRoot ? (m.tempC >= 39.0 ? 'powersave' : 'schedutil') : prev.governor
           }));
         }
         handleUpdateRepairedIds(['thermal_throttling']);
-        pushBgNotification({
-          title: `Enfriamiento SoC (${m.tempC.toFixed(1)}°C)`,
-          body: isRoot
-            ? 'Procesos cerrados y governor térmico reducido para bajar temperatura.'
-            : 'Procesos limitados y escaneo WiFi restringido para enfriar el SoC.',
-          category: 'thermal'
-        });
+        if (shouldNotifyCategory('thermal')) {
+          pushBgNotification({
+            title: `Enfriamiento continuo (${m.tempC.toFixed(1)}°C)`,
+            body: isRoot
+              ? 'Carga reducida y governor térmico ajustado para seguir bajando temperatura.'
+              : 'Procesos limitados y escaneo WiFi restringido para mantener fresco el SoC.',
+            category: 'thermal'
+          });
+        }
       }
 
       // 3. Auto-Repair Pending Performance Faults
@@ -593,7 +626,7 @@ export default function App() {
     }, 350);
     const interval = setInterval(() => {
       runBackgroundGuardianCycle();
-    }, 7000);
+    }, 5000);
     return () => {
       clearTimeout(immediate);
       clearInterval(interval);

@@ -1296,15 +1296,15 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
             <div className="flex items-center justify-between">
               <div>
                 <div className="flex items-center space-x-2">
-                  <p className="text-[14px] font-medium text-white">Guardián en segundo plano</p>
-                  {serviceOn && isAuthorized && (
+                  <p className="text-[14px] font-medium text-white">Guardián continuo 24/7</p>
+                  {serviceOn && (
                     <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      24/7
+                      SIEMPRE ACTIVO
                     </span>
                   )}
                 </div>
                 <p className="text-[11px] text-zinc-400">
-                  Auto-repara fallas, baja RAM &lt;32% y enfría SoC ≥40.5°C
+                  Baja RAM y temperatura constantemente y repara fallas en 2º plano
                 </p>
               </div>
               <button
