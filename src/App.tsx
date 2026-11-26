@@ -14,11 +14,14 @@ import { ShellTerminal } from './components/ShellTerminal';
 import { TouchBenchmark } from './components/TouchBenchmark';
 import { CodeViewer } from './components/CodeViewer';
 import { InstallGuide } from './components/InstallGuide';
+import { BackgroundAppsManager } from './components/BackgroundAppsManager';
 import { PermissionModal } from './components/PermissionModal';
 import {
+  AppOptimizationMode,
   BackgroundGuardianConfig,
   BackgroundGuardianStats,
   BackgroundNotificationItem,
+  BackgroundTargetApp,
   CpuProfile,
   DeviceInfo,
   LogEntry,
@@ -37,6 +40,7 @@ import {
   requestBrowserNotificationPermission,
   sendBrowserOptimizationNotification
 } from './services/notificationService';
+import { optimizeSingleApp } from './services/appOptimizer';
 
 const FALLBACK_DEVICE: DeviceInfo = {
   brand: 'Motorola',
@@ -92,12 +96,34 @@ export default function App() {
   });
   const [notifications, setNotifications] = useState<BackgroundNotificationItem[]>([]);
   const [activeToast, setActiveToast] = useState<BackgroundNotificationItem | null>(null);
+  const [targetApps, setTargetApps] = useState<BackgroundTargetApp[]>(() => {
+    try {
+      const saved = localStorage.getItem('boost6_target_apps');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  });
 
   const metricsRef = useRef(metrics);
   metricsRef.current = metrics;
+  const targetAppsRef = useRef(targetApps);
+  targetAppsRef.current = targetApps;
   const guardianBusyRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastNotifByCatRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('boost6_target_apps', JSON.stringify(targetApps));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [targetApps]);
 
   useEffect(() => {
     return privilegedExecutor.subscribe(setPrivState);
@@ -590,6 +616,35 @@ export default function App() {
         handleReportUpdated(refreshed);
       }
 
+      // 4. Optimize User-Selected Background Target Apps
+      const activeApps = targetAppsRef.current.filter((a) => a.enabled);
+      if (activeApps.length > 0) {
+        const doneIds: string[] = [];
+        for (const app of activeApps) {
+          const ok = await optimizeSingleApp(app, handleAddLog, false);
+          if (ok) doneIds.push(app.id);
+        }
+        if (doneIds.length > 0) {
+          const now = new Date();
+          const appTs = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+          setTargetApps((prev) =>
+            prev.map((a) => (doneIds.includes(a.id) ? { ...a, lastOptimizedAt: appTs } : a))
+          );
+          fixesNow += doneIds.length;
+          actions.push(`${doneIds.length} app(s) en 2º plano`);
+          if (shouldNotifyCategory('apps', 40000)) {
+            pushBgNotification({
+              title: `${doneIds.length} app(s) optimizadas en 2º plano`,
+              body: activeApps
+                .slice(0, 3)
+                .map((a) => a.label)
+                .join(' · '),
+              category: 'system'
+            });
+          }
+        }
+      }
+
       if (fixesNow > 0) {
         const now = new Date();
         const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -729,6 +784,7 @@ export default function App() {
           onTogglePhoneFrame={() => setIsPhoneFrame(!isPhoneFrame)}
           logCount={logs.length}
           pendingFaults={pendingFaultsCount}
+          targetAppsCount={targetApps.filter((a) => a.enabled).length}
         />
 
         {/* Main Content View */}
@@ -790,8 +846,60 @@ export default function App() {
                     onAddLog={handleAddLog}
                     onOpenTerminal={() => setActiveTab('terminal')}
                     onOpenDiagnostics={() => setActiveTab('diagnostics')}
+                    targetAppsCount={targetApps.filter((a) => a.enabled).length}
+                    onOpenApps={() => setActiveTab('apps')}
                   />
                 </CupertinoPhoneFrame>
+              </motion.div>
+            )}
+
+            {activeTab === 'apps' && (
+              <motion.div
+                key="apps"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={FAST_EASE}
+                className="w-full transform-gpu"
+              >
+                <BackgroundAppsManager
+                  privState={privState}
+                  targetApps={targetApps}
+                  serviceOn={serviceOn}
+                  onAddApp={(app) => {
+                    const newItem: BackgroundTargetApp = {
+                      id: `app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      lastOptimizedAt: null,
+                      ...app
+                    };
+                    setTargetApps((prev) => [newItem, ...prev]);
+                  }}
+                  onToggleApp={(id) =>
+                    setTargetApps((prev) =>
+                      prev.map((a) => (a.id === id ? { ...a, enabled: !a.enabled } : a))
+                    )
+                  }
+                  onChangeMode={(id, nextMode: AppOptimizationMode) =>
+                    setTargetApps((prev) =>
+                      prev.map((a) => (a.id === id ? { ...a, mode: nextMode } : a))
+                    )
+                  }
+                  onRemoveApp={(id) =>
+                    setTargetApps((prev) => prev.filter((a) => a.id !== id))
+                  }
+                  onMarkAppsOptimized={(ids) => {
+                    const now = new Date();
+                    const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+                    setTargetApps((prev) =>
+                      prev.map((a) => (ids.includes(a.id) ? { ...a, lastOptimizedAt: ts } : a))
+                    );
+                  }}
+                  onAddLog={handleAddLog}
+                  onRequestPermission={handleRequestPermission}
+                  onNotify={(title, body) =>
+                    pushBgNotification({ title, body, category: 'system' })
+                  }
+                />
               </motion.div>
             )}
 

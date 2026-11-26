@@ -19,7 +19,8 @@ import {
   ArrowRight,
   Bell,
   BellOff,
-  Trash2
+  Trash2,
+  AppWindow
 } from 'lucide-react';
 import {
   BackgroundGuardianConfig,
@@ -66,6 +67,8 @@ interface CupertinoDashboardProps {
   onAddLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>) => void;
   onOpenTerminal?: () => void;
   onOpenDiagnostics?: () => void;
+  targetAppsCount?: number;
+  onOpenApps?: () => void;
 }
 
 const PRESET_DEVICES: DeviceInfo[] = [
@@ -219,7 +222,9 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
   onRequestPermission,
   onAddLog,
   onOpenTerminal,
-  onOpenDiagnostics
+  onOpenDiagnostics,
+  targetAppsCount = 0,
+  onOpenApps
 }) => {
   const [isDetecting, setIsDetecting] = useState(false);
   const [showDevicePicker, setShowDevicePicker] = useState(false);
@@ -1132,6 +1137,42 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
                   ? `Diagnosticar y solucionar (${pendingFaultsCount})`
                   : 'Ver reporte de diagnóstico'}
               </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </motion.button>
+          </MotionCard>
+        )}
+
+        {/* Quick Card: Target Background Apps */}
+        {onOpenApps && (
+          <MotionCard index={3} className="p-4 rounded-2xl bg-[#1C1C1E]/85 backdrop-blur-md border border-white/10 shadow-lg">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 rounded-xl border bg-blue-500/15 border-blue-500/30 text-blue-400">
+                  <AppWindow className="w-4 h-4" />
+                </div>
+                <div>
+                  <span className="text-[14px] font-semibold text-white block leading-tight">
+                    Apps en 2º Plano
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    {targetAppsCount === 0
+                      ? 'Agrega juegos o apps específicas a optimizar'
+                      : `${targetAppsCount} app(s) protegidas por el Guardián`}
+                  </span>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border bg-blue-500/15 text-blue-300 border-blue-500/30">
+                {targetAppsCount}
+              </span>
+            </div>
+
+            <motion.button
+              whileTap={{ scale: 0.98 }}
+              transition={CUPERTINO_SPRING}
+              onClick={onOpenApps}
+              className="mt-3 w-full py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[12.5px] font-semibold text-blue-400 hover:text-blue-300 flex items-center justify-center space-x-1.5 transition-colors transform-gpu"
+            >
+              <span>Agregar o gestionar apps</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </motion.button>
           </MotionCard>

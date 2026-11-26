@@ -69,6 +69,17 @@ export interface BackgroundNotificationItem {
   timestamp: string;
 }
 
+export type AppOptimizationMode = 'boost' | 'eco';
+
+export interface BackgroundTargetApp {
+  id: string;
+  packageName: string;
+  label: string;
+  mode: AppOptimizationMode;
+  enabled: boolean;
+  lastOptimizedAt: string | null;
+}
+
 export interface BackgroundGuardianStats {
   fixesCount: number;
   ramFreedTotalMb: number;

@@ -1,9 +1,9 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { LayoutDashboard, Stethoscope, Terminal, Target, FileCode, BookOpen, Smartphone, Maximize2, Download } from 'lucide-react';
+import { LayoutDashboard, Stethoscope, AppWindow, Terminal, Target, FileCode, BookOpen, Smartphone, Maximize2, Download } from 'lucide-react';
 import { CUPERTINO_SPRING } from './MotionPrimitives';
 
-export type ActiveTab = 'dashboard' | 'diagnostics' | 'terminal' | 'benchmark' | 'code' | 'guide';
+export type ActiveTab = 'dashboard' | 'diagnostics' | 'apps' | 'terminal' | 'benchmark' | 'code' | 'guide';
 
 interface HeaderNavProps {
   activeTab: ActiveTab;
@@ -12,6 +12,7 @@ interface HeaderNavProps {
   onTogglePhoneFrame: () => void;
   logCount: number;
   pendingFaults?: number;
+  targetAppsCount?: number;
 }
 
 export const HeaderNav: React.FC<HeaderNavProps> = ({
@@ -20,11 +21,13 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
   isPhoneFrame,
   onTogglePhoneFrame,
   logCount,
-  pendingFaults = 0
+  pendingFaults = 0,
+  targetAppsCount = 0
 }) => {
   const tabs = [
     { id: 'dashboard' as const, label: 'Dashboard OLED', icon: LayoutDashboard },
     { id: 'diagnostics' as const, label: 'Detector de Fallas', icon: Stethoscope, badge: pendingFaults > 0 ? pendingFaults : undefined },
+    { id: 'apps' as const, label: 'Apps 2º Plano', icon: AppWindow, badge: targetAppsCount > 0 ? targetAppsCount : undefined },
     { id: 'terminal' as const, label: 'Shell Terminal', icon: Terminal, badge: logCount > 0 ? logCount : undefined },
     { id: 'benchmark' as const, label: 'Touch Latency (300Hz)', icon: Target },
     { id: 'code' as const, label: 'Código Flutter', icon: FileCode },
