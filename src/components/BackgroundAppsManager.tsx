@@ -27,7 +27,13 @@ import {
   sanitizePackageName,
   scanInstalledThirdPartyPackages
 } from '../services/appOptimizer';
-import { CUPERTINO_SPRING, FAST_EASE, MotionCard } from './MotionPrimitives';
+import {
+  CUPERTINO_SPRING,
+  CupertinoSwitch,
+  FAST_EASE,
+  MotionCard,
+  SNAPPY_SPRING
+} from './MotionPrimitives';
 
 interface BackgroundAppsManagerProps {
   privState: PrivilegeState;
@@ -185,18 +191,18 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
   return (
     <div className="max-w-5xl mx-auto space-y-5">
       {/* Header Summary Card */}
-      <MotionCard index={0} className="p-5 rounded-3xl bg-[#1C1C1E]/90 border border-white/10 shadow-xl">
+      <MotionCard index={0} className="p-5 rounded-3xl bg-[#121318] border border-white/[0.08] shadow-xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex items-start space-x-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-500/35 flex items-center justify-center shrink-0">
+          <div className="flex items-start gap-3.5">
+            <div className="w-12 h-12 rounded-2xl bg-blue-600/15 border border-blue-500/30 flex items-center justify-center shrink-0">
               <AppWindow className="w-6 h-6 text-blue-400" />
             </div>
             <div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-baseline gap-2">
                 <h2 className="text-[19px] font-bold text-white tracking-tight">
                   Apps Optimizadas en 2º Plano
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-[10.5px] font-mono bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                <span className="text-[12px] font-mono text-emerald-400 tabular-nums">
                   {activeCount} activa(s)
                 </span>
               </div>
@@ -211,36 +217,38 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <motion.button
+              whileTap={{ scale: 0.96 }}
+              transition={SNAPPY_SPRING}
               onClick={handleScanPackages}
               disabled={scanning}
-              className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[12.5px] font-medium text-zinc-200 flex items-center space-x-1.5 transition-colors disabled:opacity-50"
+              className="px-3.5 py-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[12.5px] font-medium text-zinc-200 flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer transform-gpu"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin text-blue-400' : ''}`} />
               <span>Escanear apps</span>
-            </button>
+            </motion.button>
 
             <motion.button
-              whileTap={{ scale: 0.97 }}
-              transition={CUPERTINO_SPRING}
+              whileTap={{ scale: 0.96 }}
+              transition={SNAPPY_SPRING}
               onClick={handleOptimizeAll}
               disabled={optimizingAll || activeCount === 0}
-              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[12.5px] font-semibold flex items-center space-x-1.5 shadow-lg shadow-blue-600/25 disabled:opacity-45 transition-colors"
+              className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[12.5px] font-semibold flex items-center gap-1.5 shadow-lg shadow-blue-600/20 disabled:opacity-45 transition-colors cursor-pointer transform-gpu"
             >
-              <Sparkles className={`w-3.5 h-3.5 ${optimizingAll ? 'animate-pulse' : ''}`} />
+              <Sparkles className={`w-3.5 h-3.5 ${optimizingAll ? 'animate-spin' : ''}`} />
               <span>{optimizingAll ? 'Optimizando...' : `Optimizar todas (${activeCount})`}</span>
             </motion.button>
           </div>
         </div>
       </MotionCard>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left: Add Specific App + Catalog */}
-        <MotionCard index={1} className="lg:col-span-5 p-4 rounded-3xl bg-[#1C1C1E]/85 border border-white/10 space-y-4">
+        <MotionCard index={1} className="lg:col-span-5 p-4 rounded-3xl bg-[#121318] border border-white/[0.08] space-y-4">
           <div>
             <h3 className="text-[15px] font-semibold text-white">Agregar aplicación específica</h3>
-            <p className="text-[11.5px] text-zinc-400">
+            <p className="text-[11.5px] text-zinc-400 mt-0.5">
               Escribe el paquete Android o selecciona una app de la lista inferior.
             </p>
           </div>
@@ -261,55 +269,79 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
               className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 font-mono text-[12.5px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
             />
 
-            <div className="grid grid-cols-2 gap-1.5">
-              <button
+            <div className="p-1 rounded-xl bg-black/60 border border-white/[0.08] grid grid-cols-2 gap-1">
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={SNAPPY_SPRING}
                 onClick={() => setSelectedMode('boost')}
-                className={`py-2 px-2.5 rounded-xl text-[11.5px] font-semibold border transition-colors flex items-center justify-center space-x-1.5 ${
-                  selectedMode === 'boost'
-                    ? 'bg-blue-600/20 text-blue-300 border-blue-500/40'
-                    : 'bg-black/40 text-zinc-400 border-white/5'
+                className={`relative py-2 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  selectedMode === 'boost' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Zap className="w-3.5 h-3.5" />
-                <span>Boost 2º Plano</span>
-              </button>
-              <button
+                {selectedMode === 'boost' && (
+                  <motion.span
+                    layoutId="bgAppModePill"
+                    transition={CUPERTINO_SPRING}
+                    className="absolute inset-0 rounded-lg bg-blue-600/30 border border-blue-500/40"
+                  />
+                )}
+                <Zap className="w-3.5 h-3.5 relative z-10 text-blue-300" />
+                <span className="relative z-10">Boost 2º Plano</span>
+              </motion.button>
+              <motion.button
                 type="button"
+                whileTap={{ scale: 0.97 }}
+                transition={SNAPPY_SPRING}
                 onClick={() => setSelectedMode('eco')}
-                className={`py-2 px-2.5 rounded-xl text-[11.5px] font-semibold border transition-colors flex items-center justify-center space-x-1.5 ${
-                  selectedMode === 'eco'
-                    ? 'bg-emerald-600/20 text-emerald-300 border-emerald-500/40'
-                    : 'bg-black/40 text-zinc-400 border-white/5'
+                className={`relative py-2 px-2.5 rounded-lg text-[11.5px] font-semibold transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  selectedMode === 'eco' ? 'text-white' : 'text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Flame className="w-3.5 h-3.5" />
-                <span>Eco RAM / °C</span>
-              </button>
+                {selectedMode === 'eco' && (
+                  <motion.span
+                    layoutId="bgAppModePill"
+                    transition={CUPERTINO_SPRING}
+                    className="absolute inset-0 rounded-lg bg-emerald-600/25 border border-emerald-500/40"
+                  />
+                )}
+                <Flame className="w-3.5 h-3.5 relative z-10 text-emerald-300" />
+                <span className="relative z-10">Eco RAM / °C</span>
+              </motion.button>
             </div>
 
-            <button
+            <motion.button
+              whileTap={{ scale: 0.98 }}
+              transition={SNAPPY_SPRING}
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-semibold flex items-center justify-center space-x-1.5 transition-colors"
+              className="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer transform-gpu"
             >
               <Plus className="w-4 h-4" />
               <span>Agregar a segundo plano</span>
-            </button>
+            </motion.button>
 
-            {formMsg && (
-              <p className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-1.5">
-                {formMsg}
-              </p>
-            )}
+            <AnimatePresence>
+              {formMsg && (
+                <motion.p
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  transition={FAST_EASE}
+                  className="text-[11px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-3 py-1.5"
+                >
+                  {formMsg}
+                </motion.p>
+              )}
+            </AnimatePresence>
           </form>
 
           {/* Quick Add Picker */}
-          <div className="pt-2 border-t border-white/5 space-y-2.5">
+          <div className="pt-3 border-t border-white/[0.06] space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-semibold text-zinc-300">
                 {catalogFromDevice ? 'Apps instaladas en tu teléfono' : 'Agregado rápido'}
               </span>
-              <span className="text-[10.5px] font-mono text-zinc-500">
+              <span className="text-[10.5px] font-mono text-zinc-500 tabular-nums">
                 {filteredCatalog.length}
               </span>
             </div>
@@ -331,7 +363,7 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                 return (
                   <div
                     key={item.packageName}
-                    className="px-2.5 py-2 rounded-xl bg-black/45 border border-white/5 flex items-center justify-between gap-2"
+                    className="px-2.5 py-2 rounded-xl bg-black/45 border border-white/[0.06] flex items-center justify-between gap-2"
                   >
                     <div className="min-w-0">
                       <p className="text-[12.5px] font-medium text-white truncate">
@@ -341,18 +373,20 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                         {item.packageName}
                       </p>
                     </div>
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={alreadyAdded ? undefined : { scale: 0.94 }}
+                      transition={SNAPPY_SPRING}
                       disabled={alreadyAdded}
                       onClick={() => handleQuickAdd(item)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition-colors ${
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 transition-colors cursor-pointer disabled:cursor-default ${
                         alreadyAdded
                           ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25'
                           : 'bg-zinc-800 hover:bg-blue-600 text-zinc-200 hover:text-white'
                       }`}
                     >
                       {alreadyAdded ? 'Agregada' : '+ Agregar'}
-                    </button>
+                    </motion.button>
                   </div>
                 );
               })}
@@ -361,13 +395,13 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
         </MotionCard>
 
         {/* Right: User's Active Background Target Apps List */}
-        <MotionCard index={2} className="lg:col-span-7 p-4 rounded-3xl bg-[#1C1C1E]/85 border border-white/10 space-y-3">
+        <MotionCard index={2} className="lg:col-span-7 p-4 rounded-3xl bg-[#121318] border border-white/[0.08] space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-[15px] font-semibold text-white">
+              <h3 className="text-[15px] font-semibold text-white tabular-nums">
                 Lista de aplicaciones configuradas ({targetApps.length})
               </h3>
-              <p className="text-[11.5px] text-zinc-400">
+              <p className="text-[11.5px] text-zinc-400 mt-0.5">
                 Prioriza juegos/apps importantes o controla su consumo de RAM y calor en 2º plano.
               </p>
             </div>
@@ -400,19 +434,18 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, scale: 0.96 }}
                       transition={FAST_EASE}
-                      className="p-3.5 rounded-2xl bg-black/50 border border-white/10 space-y-2.5"
+                      className="p-3.5 rounded-2xl bg-black/45 border border-white/[0.08] space-y-2.5 transform-gpu"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="flex items-center space-x-2">
+                          <div className="flex items-center gap-2">
                             <span className="text-[14px] font-semibold text-white truncate">
                               {app.label}
                             </span>
+                            <span className="text-zinc-700" aria-hidden="true">·</span>
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-mono border ${
-                                app.mode === 'boost'
-                                  ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
-                                  : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                              className={`text-[11px] font-mono font-medium ${
+                                app.mode === 'boost' ? 'text-blue-400' : 'text-emerald-400'
                               }`}
                             >
                               {app.mode === 'boost' ? 'Boost 2º Plano' : 'Eco RAM / °C'}
@@ -423,64 +456,62 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                           </p>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => onToggleApp(app.id)}
-                          className={`w-11 h-6 rounded-full p-0.5 transition-colors shrink-0 ${
-                            app.enabled ? 'bg-blue-600' : 'bg-zinc-700'
-                          }`}
-                          title={app.enabled ? 'Desactivar monitoreo' : 'Activar monitoreo'}
-                        >
-                          <motion.div
-                            animate={{ x: app.enabled ? 20 : 0 }}
-                            transition={CUPERTINO_SPRING}
-                            className="w-5 h-5 rounded-full bg-white shadow"
-                          />
-                        </button>
+                        <CupertinoSwitch
+                          size="sm"
+                          label={`Monitoreo de ${app.label}`}
+                          checked={app.enabled}
+                          onChange={() => onToggleApp(app.id)}
+                        />
                       </div>
 
-                      <div className="px-2.5 py-1.5 rounded-xl bg-zinc-950/90 border border-white/5 font-mono text-[10.5px] text-zinc-400 truncate">
+                      <div className="px-2.5 py-1.5 rounded-xl bg-zinc-950/90 border border-white/[0.06] font-mono text-[10.5px] text-zinc-400 truncate">
                         {previewCmds[0]}
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                        <div className="flex items-center space-x-1.5">
-                          <button
+                        <div className="flex items-center gap-2">
+                          <motion.button
                             type="button"
+                            whileTap={{ scale: 0.95 }}
+                            transition={SNAPPY_SPRING}
                             onClick={() =>
                               onChangeMode(app.id, app.mode === 'boost' ? 'eco' : 'boost')
                             }
-                            className="px-2.5 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-300 transition-colors"
+                            className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-[11px] text-zinc-300 transition-colors cursor-pointer transform-gpu"
                           >
                             Cambiar a {app.mode === 'boost' ? 'Eco RAM/°C' : 'Boost'}
-                          </button>
+                          </motion.button>
 
                           {app.lastOptimizedAt && (
-                            <span className="inline-flex items-center space-x-1 text-[10.5px] font-mono text-emerald-400">
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-mono text-emerald-400 tabular-nums">
                               <CheckCircle2 className="w-3 h-3" />
                               <span>{app.lastOptimizedAt}</span>
                             </span>
                           )}
                         </div>
 
-                        <div className="flex items-center space-x-1.5">
-                          <button
+                        <div className="flex items-center gap-1.5">
+                          <motion.button
                             type="button"
+                            whileTap={{ scale: 0.95 }}
+                            transition={SNAPPY_SPRING}
                             disabled={busyId === app.id}
                             onClick={() => handleOptimizeOne(app)}
-                            className="px-3 py-1 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 text-[11.5px] font-semibold transition-colors disabled:opacity-50"
+                            className="px-3 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/30 text-[11.5px] font-semibold transition-colors disabled:opacity-50 cursor-pointer transform-gpu"
                           >
                             {busyId === app.id ? 'Aplicando...' : 'Optimizar'}
-                          </button>
+                          </motion.button>
 
-                          <button
+                          <motion.button
                             type="button"
+                            whileTap={{ scale: 0.92 }}
+                            transition={SNAPPY_SPRING}
                             onClick={() => onRemoveApp(app.id)}
-                            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-rose-600/25 text-zinc-400 hover:text-rose-400 border border-white/10 transition-colors"
+                            className="p-1.5 rounded-lg bg-zinc-900 hover:bg-rose-600/25 text-zinc-400 hover:text-rose-400 border border-white/10 transition-colors cursor-pointer transform-gpu"
                             title="Quitar aplicación"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </motion.button>
                         </div>
                       </div>
                     </motion.div>

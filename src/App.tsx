@@ -6,7 +6,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { HeaderNav, ActiveTab } from './components/HeaderNav';
-import { FAST_EASE } from './components/MotionPrimitives';
+import { CUPERTINO_SPRING, FAST_EASE } from './components/MotionPrimitives';
 import { CupertinoPhoneFrame } from './components/CupertinoPhoneFrame';
 import { CupertinoDashboard } from './components/CupertinoDashboard';
 import { FaultDiagnostics } from './components/FaultDiagnostics';
@@ -741,37 +741,51 @@ export default function App() {
           {activeToast && (
             <motion.div
               key={activeToast.id}
-              initial={{ opacity: 0, y: -24, scale: 0.96 }}
+              initial={{ opacity: 0, y: -20, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -18, scale: 0.96 }}
-              transition={FAST_EASE}
-              className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] rounded-2xl bg-[#16181E]/95 backdrop-blur-xl border border-white/15 shadow-2xl px-3.5 py-2.5 flex items-start space-x-3"
+              exit={{ opacity: 0, y: -14, scale: 0.96 }}
+              transition={CUPERTINO_SPRING}
+              className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] rounded-2xl bg-[#16181E]/95 backdrop-blur-xl border border-white/15 shadow-2xl overflow-hidden transform-gpu"
             >
-              <img
-                src="/assets/aistudio/1795533739884_8e5d1d5c.jpg"
-                alt="Boost6"
-                className="w-8 h-8 rounded-xl object-cover shrink-0 border border-white/10"
-              />
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-white truncate">
-                    {activeToast.title}
-                  </span>
-                  <span className="text-[10px] font-mono text-zinc-400 shrink-0">
-                    {activeToast.timestamp}
-                  </span>
+              <div className="px-3.5 py-2.5 flex items-start gap-3">
+                <img
+                  src="/assets/aistudio/1795533739884_8e5d1d5c.jpg"
+                  alt="Boost6"
+                  className="w-8 h-8 rounded-xl object-cover shrink-0 border border-white/10"
+                />
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-semibold text-white truncate">
+                      {activeToast.title}
+                    </span>
+                    <span className="text-[10px] font-mono text-zinc-400 shrink-0 tabular-nums">
+                      {activeToast.timestamp}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-300 leading-snug line-clamp-2 mt-0.5">
+                    {activeToast.body}
+                  </p>
                 </div>
-                <p className="text-[11px] text-zinc-300 leading-snug line-clamp-2 mt-0.5">
-                  {activeToast.body}
-                </p>
+                <button
+                  onClick={() => setActiveToast(null)}
+                  className="text-[14px] leading-none text-zinc-400 hover:text-white px-1 py-0.5 shrink-0 cursor-pointer"
+                  aria-label="Cerrar notificación"
+                >
+                  ×
+                </button>
               </div>
-              <button
-                onClick={() => setActiveToast(null)}
-                className="text-[11px] text-zinc-400 hover:text-white px-1 shrink-0"
-                aria-label="Cerrar notificación"
-              >
-                ×
-              </button>
+              <motion.div
+                initial={{ scaleX: 1 }}
+                animate={{ scaleX: 0 }}
+                transition={{ duration: 4.5, ease: 'linear' }}
+                className={`h-0.5 w-full origin-left transform-gpu ${
+                  activeToast.category === 'thermal'
+                    ? 'bg-amber-400'
+                    : activeToast.category === 'fault'
+                    ? 'bg-emerald-400'
+                    : 'bg-blue-500'
+                }`}
+              />
             </motion.div>
           )}
         </AnimatePresence>
@@ -848,6 +862,7 @@ export default function App() {
                     onOpenDiagnostics={() => setActiveTab('diagnostics')}
                     targetAppsCount={targetApps.filter((a) => a.enabled).length}
                     onOpenApps={() => setActiveTab('apps')}
+                    isExpanded={!isPhoneFrame}
                   />
                 </CupertinoPhoneFrame>
               </motion.div>

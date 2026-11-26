@@ -1,11 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { motion } from 'motion/react';
 import { Target, Zap, Activity, RotateCcw, ShieldCheck } from 'lucide-react';
-import { CUPERTINO_SPRING, MotionCard } from './MotionPrimitives';
+import { MotionCard, SNAPPY_SPRING } from './MotionPrimitives';
 
 export const TouchBenchmark: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [isOpticBoostMode, setIsOpticBoostMode] = useState(true);
+  const [isDrawing, setIsDrawing] = useState(false);
   const [pollingHz, setPollingHz] = useState<number>(300);
   const [jitterMs, setJitterMs] = useState<number>(0.8);
   const [touchCount, setTouchCount] = useState<number>(0);
@@ -25,49 +26,72 @@ export const TouchBenchmark: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    const targetW = Math.max(300, Math.round(rect.width * dpr));
+    const targetH = Math.max(200, Math.round(rect.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    const w = rect.width || 800;
+    const h = rect.height || 320;
     const boost = boostRef.current;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.clearRect(0, 0, w, h);
 
     // Subtle OLED grid
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.045)';
     ctx.lineWidth = 1;
-    for (let x = 0; x < canvas.width; x += 32) {
+    for (let x = 0; x < w; x += 32) {
       ctx.beginPath();
       ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
+      ctx.lineTo(x, h);
       ctx.stroke();
     }
-    for (let y = 0; y < canvas.height; y += 32) {
+    for (let y = 0; y < h; y += 32) {
       ctx.beginPath();
       ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
+      ctx.lineTo(w, y);
       ctx.stroke();
     }
 
     const pts = pointsRef.current;
-    if (pts.length < 2) return;
+    if (pts.length >= 2) {
+      ctx.lineWidth = boost ? 3.5 : 2;
+      ctx.strokeStyle = boost ? '#3b82f6' : '#71717a';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      if (boost) {
+        ctx.shadowColor = 'rgba(59, 130, 246, 0.45)';
+        ctx.shadowBlur = 10;
+      } else {
+        ctx.shadowBlur = 0;
+      }
 
-    ctx.lineWidth = boost ? 4 : 2;
-    ctx.strokeStyle = boost ? '#0A84FF' : '#71717A';
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    ctx.beginPath();
-    ctx.moveTo(pts[0].x, pts[0].y);
-    for (let i = 1; i < pts.length; i++) {
-      ctx.lineTo(pts[i].x, pts[i].y);
-    }
-    ctx.stroke();
-
-    pts.forEach((pt, index) => {
-      const alpha = (index + 1) / pts.length;
-      ctx.fillStyle = boost
-        ? `rgba(48, 209, 88, ${alpha.toFixed(2)})`
-        : `rgba(255, 159, 10, ${alpha.toFixed(2)})`;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, boost ? 3.5 : 2, 0, Math.PI * 2);
-      ctx.fill();
-    });
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) {
+        ctx.lineTo(pts[i].x, pts[i].y);
+      }
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      pts.forEach((pt, index) => {
+        const alpha = (index + 1) / pts.length;
+        ctx.fillStyle = boost
+          ? `rgba(52, 211, 153, ${alpha.toFixed(2)})`
+          : `rgba(251, 191, 36, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, boost ? 3 : 2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    ctx.restore();
   }, []);
 
   const scheduleDraw = useCallback(() => {
@@ -81,13 +105,14 @@ export const TouchBenchmark: React.FC = () => {
     if (!canvas) return { x: e.nativeEvent.offsetX, y: e.nativeEvent.offsetY };
     const rect = canvas.getBoundingClientRect();
     return {
-      x: ((e.clientX - rect.left) / rect.width) * canvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * canvas.height
+      x: e.clientX - rect.left,
+      y: e.clientY - rect.top
     };
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     isDrawingRef.current = true;
+    setIsDrawing(true);
     const now = performance.now();
     const { x, y } = toCanvasCoords(e);
     eventTimesRef.current = [now];
@@ -133,7 +158,7 @@ export const TouchBenchmark: React.FC = () => {
 
     const { x, y } = toCanvasCoords(e);
     pointsRef.current.push({ x, y, time: now });
-    if (pointsRef.current.length > 50) {
+    if (pointsRef.current.length > 60) {
       pointsRef.current.shift();
     }
 
@@ -142,6 +167,7 @@ export const TouchBenchmark: React.FC = () => {
 
   const handlePointerUp = () => {
     isDrawingRef.current = false;
+    setIsDrawing(false);
   };
 
   const handleReset = () => {
@@ -153,33 +179,36 @@ export const TouchBenchmark: React.FC = () => {
 
   useEffect(() => {
     scheduleDraw();
+    const onResize = () => scheduleDraw();
+    window.addEventListener('resize', onResize);
     return () => {
+      window.removeEventListener('resize', onResize);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
     };
   }, [isOpticBoostMode, scheduleDraw]);
 
   return (
-    <MotionCard className="p-6 rounded-3xl bg-[#0f1015] border border-white/10 shadow-2xl space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/10">
+    <MotionCard className="p-5 sm:p-6 rounded-3xl bg-[#121318] border border-white/[0.08] shadow-2xl space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-white/[0.08]">
         <div>
-          <h2 className="text-[22px] font-bold text-white flex items-center space-x-2">
-            <Target className="w-6 h-6 text-blue-400" />
-            <span>Benchmark de Respuesta Táctil &amp; Muestreo (TouchBoost)</span>
+          <h2 className="text-[20px] sm:text-[22px] font-bold text-white flex items-center gap-2 tracking-tight">
+            <Target className="w-5 h-5 text-blue-400 shrink-0" />
+            <span>Benchmark de Respuesta Táctil &amp; Muestreo</span>
           </h2>
           <p className="text-[13px] text-zinc-400 mt-1">
             Analizador interactivo en tiempo real (vsync 120/300Hz) de muestreo, jitter y touch-slop.
           </p>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-2.5 shrink-0">
           <motion.button
             whileTap={{ scale: 0.96 }}
-            transition={CUPERTINO_SPRING}
+            transition={SNAPPY_SPRING}
             onClick={() => setIsOpticBoostMode(!isOpticBoostMode)}
-            className={`px-4 py-2 rounded-xl text-[13px] font-semibold transition-colors flex items-center space-x-2 border transform-gpu ${
+            className={`px-4 py-2 rounded-xl text-[13px] font-semibold transition-colors flex items-center gap-2 border cursor-pointer transform-gpu ${
               isOpticBoostMode
                 ? 'bg-blue-600 text-white border-blue-400/40 shadow-lg shadow-blue-500/20'
-                : 'bg-zinc-800 text-zinc-300 border-zinc-700'
+                : 'bg-zinc-900 text-zinc-300 border-white/10 hover:bg-zinc-800'
             }`}
           >
             <Zap className={`w-4 h-4 ${isOpticBoostMode ? 'text-amber-300' : 'text-zinc-400'}`} />
@@ -188,9 +217,9 @@ export const TouchBenchmark: React.FC = () => {
 
           <motion.button
             whileTap={{ scale: 0.92 }}
-            transition={CUPERTINO_SPRING}
+            transition={SNAPPY_SPRING}
             onClick={handleReset}
-            className="p-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 transition-colors border border-white/10 transform-gpu"
+            className="p-2.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 transition-colors border border-white/10 cursor-pointer transform-gpu"
             title="Limpiar trazo"
           >
             <RotateCcw className="w-4 h-4" />
@@ -199,54 +228,74 @@ export const TouchBenchmark: React.FC = () => {
       </div>
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        <div className="p-4 rounded-2xl bg-zinc-900/80 border border-white/5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Tasa de Muestreo</span>
-          <div className="mt-1 text-[28px] font-bold text-emerald-400 font-mono tabular-nums">{pollingHz} Hz</div>
-          <span className="text-[11px] text-zinc-500">max_events_per_sec</span>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 rounded-2xl bg-black/45 border border-white/[0.06]">
+          <span className="text-[11px] font-semibold tracking-wide text-zinc-400">
+            Tasa de Muestreo
+          </span>
+          <div className="mt-1 text-[26px] font-bold text-emerald-400 font-mono tabular-nums">
+            {pollingHz} Hz
+          </div>
+          <span className="text-[11px] font-mono text-zinc-500">max_events_per_sec</span>
         </div>
 
-        <div className="p-4 rounded-2xl bg-zinc-900/80 border border-white/5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Latencia de Entrada</span>
-          <div className="mt-1 text-[28px] font-bold text-blue-400 font-mono tabular-nums">{avgLatencyMs} ms</div>
-          <span className="text-[11px] text-zinc-500">InputDispatch Delay</span>
+        <div className="p-4 rounded-2xl bg-black/45 border border-white/[0.06]">
+          <span className="text-[11px] font-semibold tracking-wide text-zinc-400">
+            Latencia de Entrada
+          </span>
+          <div className="mt-1 text-[26px] font-bold text-blue-400 font-mono tabular-nums">
+            {avgLatencyMs} ms
+          </div>
+          <span className="text-[11px] font-mono text-zinc-500">InputDispatch Delay</span>
         </div>
 
-        <div className="p-4 rounded-2xl bg-zinc-900/80 border border-white/5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Jitter de Muestreo</span>
-          <div className="mt-1 text-[28px] font-bold text-amber-400 font-mono tabular-nums">±{jitterMs} ms</div>
-          <span className="text-[11px] text-zinc-500">debug.touch.filter</span>
+        <div className="p-4 rounded-2xl bg-black/45 border border-white/[0.06]">
+          <span className="text-[11px] font-semibold tracking-wide text-zinc-400">
+            Jitter de Muestreo
+          </span>
+          <div className="mt-1 text-[26px] font-bold text-amber-400 font-mono tabular-nums">
+            ±{jitterMs} ms
+          </div>
+          <span className="text-[11px] font-mono text-zinc-500">debug.touch.filter</span>
         </div>
 
-        <div className="p-4 rounded-2xl bg-zinc-900/80 border border-white/5">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Deadzone / Touch Slop</span>
-          <div className="mt-1 text-[28px] font-bold text-purple-400 font-mono tabular-nums">{isOpticBoostMode ? '2 px' : '8 px'}</div>
-          <span className="text-[11px] text-zinc-500">Toques: {touchCount}</span>
+        <div className="p-4 rounded-2xl bg-black/45 border border-white/[0.06]">
+          <span className="text-[11px] font-semibold tracking-wide text-zinc-400">
+            Touch Slop
+          </span>
+          <div className="mt-1 text-[26px] font-bold text-zinc-100 font-mono tabular-nums">
+            {isOpticBoostMode ? '2 px' : '8 px'}
+          </div>
+          <span className="text-[11px] font-mono text-zinc-500 tabular-nums">
+            Toques: {touchCount}
+          </span>
         </div>
       </div>
 
       {/* Interactive Drawing Pad */}
-      <div className="relative rounded-2xl border border-white/10 overflow-hidden bg-black/60 shadow-inner">
-        <div className="absolute top-3 left-4 z-10 pointer-events-none text-[12px] text-zinc-400 flex items-center space-x-2">
-          <Activity className="w-4 h-4 text-emerald-400 animate-pulse" />
+      <div className="relative rounded-2xl border border-white/10 overflow-hidden bg-black/70">
+        <div className="absolute top-3 left-4 z-10 pointer-events-none text-[12px] text-zinc-400 flex items-center gap-2">
+          <Activity
+            className={`w-4 h-4 transition-colors ${
+              isDrawing ? 'text-emerald-400' : 'text-zinc-500'
+            }`}
+          />
           <span>Arrastra o dibuja sobre el lienzo para medir la densidad de puntos táctiles</span>
         </div>
 
         <canvas
           ref={canvasRef}
-          width={800}
-          height={320}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
-          className="w-full h-[320px] cursor-crosshair touch-none"
+          className="w-full h-[320px] block cursor-crosshair touch-none"
         />
       </div>
 
       {/* Explanatory Technical Card */}
-      <div className="p-4 rounded-2xl bg-zinc-900/40 border border-white/5 text-[13px] text-zinc-300 space-y-2">
-        <div className="font-semibold text-white flex items-center space-x-2">
+      <div className="p-4 rounded-2xl bg-black/35 border border-white/[0.06] text-[13px] text-zinc-300 space-y-2">
+        <div className="font-semibold text-white flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-blue-400" />
           <span>¿Cómo logra Boost6 una respuesta táctil instantánea en Android?</span>
         </div>
