@@ -2,6 +2,30 @@ import { CpuProfile, PrivMode, TransportMode } from './opticboost';
 
 export type AssistantVoiceName = 'Kore' | 'Puck' | 'Zephyr' | 'Charon' | 'Fenrir';
 
+export type AssistantMemoryCategory =
+  | 'identity'
+  | 'preference'
+  | 'habit'
+  | 'device_context'
+  | 'correction'
+  | 'fact';
+
+export interface AssistantMemoryItem {
+  id: string;
+  category: AssistantMemoryCategory;
+  key: string;
+  content: string;
+  reinforcements: number;
+  updatedAt: string;
+}
+
+export interface MemoryUpdateEvent {
+  action: 'learned' | 'improved' | 'forgotten';
+  label: string;
+  item?: AssistantMemoryItem;
+  memories: AssistantMemoryItem[];
+}
+
 export interface AssistantFunctionCall {
   id?: string;
   name: string;
@@ -74,6 +98,9 @@ export interface AssistantTurnResponse {
   transcript?: string;
   replyText: string;
   functionCalls: AssistantFunctionCall[];
+  preResolvedToolResponses?: AssistantFunctionResponseItem[];
+  memoryUpdates?: MemoryUpdateEvent[];
+  memories?: AssistantMemoryItem[];
   groundingLinks?: VoiceExternalLink[];
   modelContent: unknown;
   contents: unknown[];

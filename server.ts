@@ -33,6 +33,287 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/flac'
 ]);
 
+type MemoryCategory =
+  | 'identity'
+  | 'preference'
+  | 'habit'
+  | 'device_context'
+  | 'correction'
+  | 'fact';
+
+interface ServerMemoryItem {
+  id: string;
+  category: MemoryCategory;
+  key: string;
+  content: string;
+  reinforcements: number;
+  updatedAt: string;
+}
+
+interface MemoryToolExecutionResult {
+  action: 'learned' | 'improved' | 'forgotten';
+  label: string;
+  item?: ServerMemoryItem;
+  memories: ServerMemoryItem[];
+  toolResponse: Record<string, unknown>;
+}
+
+const VALID_MEMORY_CATEGORIES = new Set<MemoryCategory>([
+  'identity',
+  'preference',
+  'habit',
+  'device_context',
+  'correction',
+  'fact'
+]);
+
+const MEMORY_DATA_DIR = path.resolve(__dirname, '.boost6_data');
+const MEMORY_FILE_PATH = path.join(MEMORY_DATA_DIR, 'ai_memories.json');
+let memoryStoreCache: Record<string, ServerMemoryItem[]> | null = null;
+
+function sanitizeClientId(raw: unknown): string {
+  if (typeof raw !== 'string') return 'default';
+  const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return cleaned.length >= 3 && cleaned.length <= 64 ? cleaned : 'default';
+}
+
+function readAllMemoryStores(): Record<string, ServerMemoryItem[]> {
+  if (memoryStoreCache) return memoryStoreCache;
+  try {
+    if (fs.existsSync(MEMORY_FILE_PATH)) {
+      const raw = fs.readFileSync(MEMORY_FILE_PATH, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        memoryStoreCache = parsed as Record<string, ServerMemoryItem[]>;
+        return memoryStoreCache;
+      }
+    }
+  } catch {
+    // Start fresh if unreadable
+  }
+  memoryStoreCache = {};
+  return memoryStoreCache;
+}
+
+function persistAllMemoryStores(store: Record<string, ServerMemoryItem[]>): void {
+  memoryStoreCache = store;
+  try {
+    if (!fs.existsSync(MEMORY_DATA_DIR)) {
+      fs.mkdirSync(MEMORY_DATA_DIR, { recursive: true });
+    }
+    const tmp = `${MEMORY_FILE_PATH}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+    fs.renameSync(tmp, MEMORY_FILE_PATH);
+  } catch {
+    // Non-fatal if disk write restricted
+  }
+}
+
+function normalizeMemoriesArray(raw: unknown): ServerMemoryItem[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ServerMemoryItem[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const content = typeof rec.content === 'string' ? rec.content.trim() : '';
+    const key = typeof rec.key === 'string' ? rec.key.trim().toLowerCase() : '';
+    if (!content || !key) continue;
+    const rawCat = typeof rec.category === 'string' ? rec.category : 'fact';
+    const category: MemoryCategory = VALID_MEMORY_CATEGORIES.has(rawCat as MemoryCategory)
+      ? (rawCat as MemoryCategory)
+      : 'fact';
+    out.push({
+      id:
+        typeof rec.id === 'string' && rec.id.trim()
+          ? rec.id.trim()
+          : `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      category,
+      key: key.slice(0, 64),
+      content: content.slice(0, 320),
+      reinforcements:
+        typeof rec.reinforcements === 'number' && Number.isFinite(rec.reinforcements)
+          ? Math.max(1, Math.round(rec.reinforcements))
+          : 1,
+      updatedAt:
+        typeof rec.updatedAt === 'string' && rec.updatedAt.trim()
+          ? rec.updatedAt
+          : new Date().toISOString()
+    });
+  }
+  return out;
+}
+
+function mergeMemoryLists(
+  existing: ServerMemoryItem[],
+  incoming: ServerMemoryItem[]
+): ServerMemoryItem[] {
+  const byKey = new Map<string, ServerMemoryItem>();
+  for (const item of [...existing, ...incoming]) {
+    const k = item.key.trim().toLowerCase();
+    const prev = byKey.get(k);
+    if (!prev) {
+      byKey.set(k, item);
+      continue;
+    }
+    const prevTs = Date.parse(prev.updatedAt) || 0;
+    const curTs = Date.parse(item.updatedAt) || 0;
+    const winner = curTs >= prevTs ? item : prev;
+    byKey.set(k, {
+      ...winner,
+      reinforcements: Math.max(prev.reinforcements || 1, item.reinforcements || 1)
+    });
+  }
+  return Array.from(byKey.values())
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0))
+    .slice(0, 120);
+}
+
+function getClientMemories(clientId: string, clientSnapshot?: unknown): ServerMemoryItem[] {
+  const store = readAllMemoryStores();
+  const saved = normalizeMemoriesArray(store[clientId]);
+  const incoming = normalizeMemoriesArray(clientSnapshot);
+  if (incoming.length === 0) return saved;
+  const merged = mergeMemoryLists(saved, incoming);
+  store[clientId] = merged;
+  persistAllMemoryStores(store);
+  return merged;
+}
+
+function upsertClientMemory(
+  clientId: string,
+  params: { category: MemoryCategory; key: string; content: string }
+): { item: ServerMemoryItem; memories: ServerMemoryItem[] } {
+  const store = readAllMemoryStores();
+  const current = normalizeMemoriesArray(store[clientId]);
+  const normKey = params.key
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 64) || `fact_${Date.now().toString(36)}`;
+
+  const existing = current.find(
+    (m) => m.key === normKey || m.content.toLowerCase() === params.content.trim().toLowerCase()
+  );
+
+  const nextItem: ServerMemoryItem = {
+    id: existing?.id ?? `mem_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    category: params.category,
+    key: normKey,
+    content: params.content.trim().slice(0, 320),
+    reinforcements: (existing?.reinforcements ?? 0) + 1,
+    updatedAt: new Date().toISOString()
+  };
+
+  const merged = mergeMemoryLists(current, [nextItem]);
+  store[clientId] = merged;
+  persistAllMemoryStores(store);
+  return { item: nextItem, memories: merged };
+}
+
+function forgetClientMemory(
+  clientId: string,
+  params: { id?: string; query?: string; forgetAll?: boolean }
+): { removedCount: number; memories: ServerMemoryItem[] } {
+  const store = readAllMemoryStores();
+  const current = normalizeMemoriesArray(store[clientId]);
+  if (params.forgetAll) {
+    store[clientId] = [];
+    persistAllMemoryStores(store);
+    return { removedCount: current.length, memories: [] };
+  }
+  const idTarget = (params.id ?? '').trim();
+  const q = (params.query ?? '').trim().toLowerCase();
+  const remaining = current.filter((m) => {
+    if (idTarget && m.id === idTarget) return false;
+    if (q && (m.key.toLowerCase().includes(q) || m.content.toLowerCase().includes(q))) {
+      return false;
+    }
+    return true;
+  });
+  store[clientId] = remaining;
+  persistAllMemoryStores(store);
+  return { removedCount: current.length - remaining.length, memories: remaining };
+}
+
+const MEMORY_TOOL_NAMES = new Set([
+  'remember_user_fact',
+  'record_learning_improvement',
+  'forget_user_fact'
+]);
+
+function executeMemoryTool(
+  clientId: string,
+  toolName: string,
+  args: Record<string, unknown>
+): MemoryToolExecutionResult {
+  if (toolName === 'remember_user_fact') {
+    const rawCat = typeof args.category === 'string' ? args.category : 'fact';
+    const category: MemoryCategory = VALID_MEMORY_CATEGORIES.has(rawCat as MemoryCategory)
+      ? (rawCat as MemoryCategory)
+      : 'fact';
+    const key = typeof args.key === 'string' ? args.key : 'user_fact';
+    const content = typeof args.content === 'string' ? args.content.trim() : '';
+    if (!content) {
+      const mems = getClientMemories(clientId);
+      return {
+        action: 'learned',
+        label: 'Dato vacío omitido',
+        memories: mems,
+        toolResponse: { ok: false, error: 'Missing content' }
+      };
+    }
+    const { item, memories } = upsertClientMemory(clientId, { category, key, content });
+    return {
+      action: 'learned',
+      label: `Recordado: ${content.slice(0, 42)}${content.length > 42 ? '...' : ''}`,
+      item,
+      memories,
+      toolResponse: { ok: true, saved: item, totalMemories: memories.length }
+    };
+  }
+
+  if (toolName === 'record_learning_improvement') {
+    const key = typeof args.key === 'string' ? args.key : `improve_${Date.now().toString(36)}`;
+    const content = typeof args.content === 'string' ? args.content.trim() : '';
+    if (!content) {
+      const mems = getClientMemories(clientId);
+      return {
+        action: 'improved',
+        label: 'Mejora vacía omitida',
+        memories: mems,
+        toolResponse: { ok: false, error: 'Missing content' }
+      };
+    }
+    const { item, memories } = upsertClientMemory(clientId, {
+      category: 'correction',
+      key,
+      content
+    });
+    return {
+      action: 'improved',
+      label: `Mejora aprendida: ${content.slice(0, 38)}${content.length > 38 ? '...' : ''}`,
+      item,
+      memories,
+      toolResponse: { ok: true, learnedRule: item, totalMemories: memories.length }
+    };
+  }
+
+  const forgetAll = args.forgetAll === true;
+  const query = typeof args.query === 'string' ? args.query : '';
+  const { removedCount, memories } = forgetClientMemory(clientId, { query, forgetAll });
+  return {
+    action: 'forgotten',
+    label: forgetAll
+      ? 'Memoria borrada'
+      : removedCount > 0
+      ? `Olvidado (${removedCount})`
+      : 'Nada coincidente para olvidar',
+    memories,
+    toolResponse: { ok: true, removedCount, remainingMemories: memories.length }
+  };
+}
+
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
@@ -383,6 +664,69 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
       },
       required: ['action']
     }
+  },
+  {
+    name: 'remember_user_fact',
+    description:
+      'Guarda o actualiza en la memoria persistente un dato específico del usuario, preferencia personal, hábito o detalle de dispositivo (ej. su nombre, apodo, mascota, juego favorito, horario, rutina, recordatorio, dato técnico o preferencia de uso). Úsalo automáticamente en tiempo real siempre que el usuario comparta datos específicos o pida "recuerda esto".',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        category: {
+          type: Type.STRING,
+          description:
+            '"identity" (nombre/perfil/idioma), "preference" (gustos/estilo), "habit" (rutinas/horarios), "device_context" (detalles de su teléfono/apps), o "fact" (dato específico, nota, nombre de mascota, meta, etc.).'
+        },
+        key: {
+          type: Type.STRING,
+          description:
+            'Identificador corto y estable en snake_case (ej. "user_name", "favorite_game", "pet_name", "work_app", "sleep_schedule") para actualizar si cambia.'
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Resumen claro, específico y concreto del dato que se debe recordar.'
+        }
+      },
+      required: ['category', 'key', 'content']
+    }
+  },
+  {
+    name: 'record_learning_improvement',
+    description:
+      'Registra un aprendizaje o mejora de comportamiento basada en retroalimentación del usuario, correcciones de pronunciación/jerga (ej. "cuando digo fri hablo de Free Fire"), ajustes de tono/extensión ("sé más breve", "háblame más casual"), o errores que el usuario pidió corregir para no repetirlos jamás.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        key: {
+          type: Type.STRING,
+          description:
+            'Clave estable en snake_case (ej. "tone_preference", "slang_fri", "avoid_saver_profile").'
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Regla concreta de mejora o adaptación aprendida para futuras respuestas.'
+        }
+      },
+      required: ['key', 'content']
+    }
+  },
+  {
+    name: 'forget_user_fact',
+    description:
+      'Elimina un dato específico de la memoria persistente cuando el usuario pida olvidarlo o borrarlo.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Palabra clave o tema del dato a olvidar.'
+        },
+        forgetAll: {
+          type: Type.BOOLEAN,
+          description: 'true solo si el usuario pide explícitamente borrar toda su memoria.'
+        }
+      }
+    }
   }
 ];
 
@@ -413,22 +757,42 @@ const LIVE_TOOLS: FunctionDeclaration[] = [
 
 function buildSystemInstruction(
   context: Record<string, unknown> | undefined,
-  isLiveVoice = false
+  isLiveVoice = false,
+  memories: ServerMemoryItem[] = []
 ): string {
   const safeContext = context ? JSON.stringify(context) : '{}';
+  const memoryLines =
+    memories.length > 0
+      ? memories
+          .slice(0, 60)
+          .map(
+            (m) =>
+              `- [${m.category}${m.reinforcements > 1 ? ` · x${m.reinforcements}` : ''}] (${m.key}): ${m.content}`
+          )
+          .join('\n')
+      : '- (Sin datos previos guardados aún; empieza a aprender activamente desde esta conversación)';
+
   return [
-    'You are Boost6 Voice AI, a deeply intelligent, real-time conversational & universal voice assistant built into Boost6 (Optimizer by Seis6 Team).',
-    'Core comprehension & conversation rules:',
-    '1. DEEP INTENT COMPREHENSION (ANY LANGUAGE, ANY ACCENT, ANY STYLE): Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, etc.), regional dialect, slang, colloquial expressions, indirect/implicit wishes, or phonetic/misheard speech-to-text transcripts (e.g., "fri fayer" = Free Fire, "guatsap" = WhatsApp, "yutu" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "mi cel está hirviendo" = cool down device / run thermal guard & deep clean, "no se me traba / va lag" = optimize game/CPU extreme/deep clean, "estoy aburrido" = converse naturally and suggest games/music/activities). Infer what the user REALLY wants even from incomplete, casual, or noisy phrases.',
-    '2. NATURAL REAL-TIME CONVERSATION: Talk naturally like a sharp, warm, attentive human companion in a live conversation. Always reply in the exact language and tone the user uses (unless they ask to translate or switch languages).',
+    'You are Boost6 Voice AI, a deeply intelligent, adaptive, real-time conversational & universal voice assistant built into Boost6 (Optimizer by Seis6 Team).',
+    'Core comprehension, memory & continuous-learning rules:',
+    '1. CONTINUOUS REAL-TIME LEARNING & SPECIFIC MEMORY: As you converse with the user, continuously notice and remember specific personal facts, names, goals, habits, device quirks, custom slang, and feedback:',
+    '   - Whenever the user states a specific detail worth remembering (name, nickname, favorite apps/games, routines, notes, numbers/details they ask to retain, pets, context), IMMEDIATELY call `remember_user_fact` with a clean snake_case `key` so it persists forever.',
+    '   - Whenever the user corrects you, clarifies a misheard word/pronunciation ("cuando digo X quiero decir Y"), or shows preference for your style/length/actions ("habla más corto", "no actives ahorro", "me gusta ese tono"), IMMEDIATELY call `record_learning_improvement` so you evolve and never repeat the mistake.',
+    '   - If the user asks you to forget something, call `forget_user_fact`.',
+    '   - Always use the Learned User Memory below naturally so the user feels you truly know them and improve with every conversation—never fabricate facts not in memory or context.',
+    '2. DEEP INTENT COMPREHENSION (ANY LANGUAGE, ANY ACCENT, ANY STYLE): Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, etc.), regional dialect, slang, colloquial expressions, indirect/implicit wishes, or phonetic/misheard speech-to-text transcripts (e.g., "fri fayer" = Free Fire, "guatsap" = WhatsApp, "yutu" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "mi cel está hirviendo" = cool down device / run thermal guard & deep clean).',
+    '3. NATURAL REAL-TIME CONVERSATION: Talk naturally like a sharp, warm, attentive human companion in a live conversation. Always reply in the exact language and tone the user uses (unless learned preference says otherwise).',
     isLiveVoice
-      ? '   - In live voice mode: speak naturally, conversationally, and concisely (1-3 crisp spoken sentences without markdown bullets, asterisks, or raw code syntax unless reading something specific). If an action succeeds, confirm it briefly and stay engaged for follow-ups.'
+      ? '   - In live voice mode: speak naturally, conversationally, and concisely (1-3 crisp spoken sentences without markdown bullets, asterisks, or raw code syntax unless reading something specific). When saving/learning a memory silently, keep the conversation smooth.'
       : '   - Keep replies concise, natural, and conversational (2-3 sentences max, avoid heavy markdown unless requested).',
-    '3. EXECUTE EVERYTHING REQUESTED (IN-APP, SYSTEM, & OUT-OF-APP):',
+    '4. EXECUTE EVERYTHING REQUESTED (IN-APP, SYSTEM, & OUT-OF-APP):',
     '   - Optimization & Boost6 controls: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
     '   - Device & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
-    '   - Live knowledge, reasoning, creative help & conversation: answer any question, use Google Search / `web_research` for live facts/weather/news/sports, brainstorm ideas, translate, tutor, write messages/emails/code, or simply chat naturally about anything.',
-    '4. PROACTIVE MULTI-STEP EXECUTION: If one user desire implies multiple steps (e.g., "prepárame el teléfono para jugar Free Fire sin lag"), execute ALL helpful tools together (`add_background_app`, `set_cpu_profile` extreme, `toggle_network_boost`, `run_deep_clean`) instead of asking unnecessarily.',
+    '   - Live knowledge & reasoning: answer any question, use Google Search / `web_research` for live facts/weather/news/sports, brainstorm ideas, translate, tutor, write messages/emails/code, or chat naturally.',
+    '5. PROACTIVE MULTI-STEP EXECUTION: If one user desire implies multiple steps, execute ALL helpful tools together immediately.',
+    '',
+    'LEARNED USER MEMORY & BEHAVIORAL ADAPTATIONS (USE & UPDATE IN REAL TIME):',
+    memoryLines,
     '',
     `Real-time Boost6 & device context: ${safeContext}`
   ].join('\n');
@@ -481,6 +845,28 @@ async function createServer() {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
 
+  app.get('/api/assistant/memories', (req: Request, res: Response) => {
+    const clientId = sanitizeClientId(req.query.clientId);
+    res.json({ ok: true, clientId, memories: getClientMemories(clientId) });
+  });
+
+  app.post('/api/assistant/memories', (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { clientId?: unknown; memories?: unknown };
+    const clientId = sanitizeClientId(body.clientId);
+    const merged = getClientMemories(clientId, body.memories);
+    res.json({ ok: true, clientId, memories: merged });
+  });
+
+  app.delete('/api/assistant/memories/:id', (req: Request, res: Response) => {
+    const clientId = sanitizeClientId(req.query.clientId);
+    const rawId = String(req.params.id || '');
+    const result = forgetClientMemory(clientId, {
+      id: rawId === 'all' ? undefined : rawId,
+      forgetAll: rawId === 'all'
+    });
+    res.json({ ok: true, clientId, removedCount: result.removedCount, memories: result.memories });
+  });
+
   app.post('/api/assistant/turn', async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
@@ -492,6 +878,8 @@ async function createServer() {
 
     try {
       const body = (req.body ?? {}) as {
+        clientId?: unknown;
+        memories?: unknown;
         userText?: unknown;
         alternatives?: unknown;
         audioBase64?: unknown;
@@ -500,6 +888,9 @@ async function createServer() {
         functionResponses?: unknown;
         context?: Record<string, unknown>;
       };
+
+      const clientId = sanitizeClientId(body.clientId);
+      let activeMemories = getClientMemories(clientId, body.memories);
 
       const incomingContents: Content[] = Array.isArray(body.contents)
         ? (body.contents as Content[]).slice(-20)
@@ -565,12 +956,12 @@ async function createServer() {
           parts: [{ text: promptForModel }]
         });
       } else if (audioBase64) {
-        // Audio was silent or unintelligible
         res.json({
           transcript: '',
           replyText: 'No alcancé a escuchar ningún comando. Intenta hablar más cerca del micrófono.',
           functionCalls: [],
           groundingLinks: [],
+          memories: activeMemories,
           modelContent: null,
           contents: conversationContents
         });
@@ -580,28 +971,98 @@ async function createServer() {
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: conversationContents,
-        config: {
-          systemInstruction: buildSystemInstruction(body.context, false),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          tools: [
-            { googleSearch: {} },
-            { functionDeclarations: ASSISTANT_TOOLS }
-          ],
-          toolConfig: {
-            includeServerSideToolInvocations: true
+      const runTurn = async (contentsForTurn: Content[], mems: ServerMemoryItem[]) =>
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: contentsForTurn,
+          config: {
+            systemInstruction: buildSystemInstruction(body.context, false, mems),
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            tools: [
+              { googleSearch: {} },
+              { functionDeclarations: ASSISTANT_TOOLS }
+            ],
+            toolConfig: {
+              includeServerSideToolInvocations: true
+            }
           }
+        });
+
+      let response = await runTurn(conversationContents, activeMemories);
+      let workingContents: Content[] = [...conversationContents];
+      const memoryUpdates: MemoryToolExecutionResult[] = [];
+      let remainingClientCalls: Array<{
+        id?: string;
+        name: string;
+        args: Record<string, unknown>;
+      }> = [];
+      let preResolvedToolResponses: Array<{
+        id?: string;
+        name: string;
+        response: Record<string, unknown>;
+      }> = [];
+
+      // Automatically resolve server-side memory/learning calls immediately (up to 2 rounds if pure memory)
+      for (let round = 0; round < 2; round += 1) {
+        const modelContentRound = response.candidates?.[0]?.content ?? null;
+        if (modelContentRound) {
+          workingContents = [...workingContents, modelContentRound];
         }
-      });
+
+        const rawCalls = (response.functionCalls ?? []).map((fc) => ({
+          id: fc.id,
+          name: fc.name ?? '',
+          args: (fc.args ?? {}) as Record<string, unknown>
+        }));
+
+        const memoryCalls = rawCalls.filter((c) => MEMORY_TOOL_NAMES.has(c.name));
+        const clientCalls = rawCalls.filter((c) => c.name && !MEMORY_TOOL_NAMES.has(c.name));
+
+        if (memoryCalls.length === 0) {
+          remainingClientCalls = clientCalls;
+          break;
+        }
+
+        const resolvedNow: Array<{
+          id?: string;
+          name: string;
+          response: Record<string, unknown>;
+        }> = [];
+        for (const mc of memoryCalls) {
+          const execMem = executeMemoryTool(clientId, mc.name, mc.args);
+          activeMemories = execMem.memories;
+          memoryUpdates.push(execMem);
+          resolvedNow.push({
+            id: mc.id,
+            name: mc.name,
+            response: execMem.toolResponse
+          });
+        }
+
+        if (clientCalls.length > 0) {
+          remainingClientCalls = clientCalls;
+          preResolvedToolResponses = resolvedNow;
+          break;
+        }
+
+        // Only memory tools were called: immediately continue turn so user receives final natural reply
+        workingContents = [
+          ...workingContents,
+          {
+            role: 'user',
+            parts: resolvedNow.map((fr) => ({
+              functionResponse: {
+                id: fr.id,
+                name: fr.name,
+                response: fr.response
+              }
+            }))
+          }
+        ];
+        response = await runTurn(workingContents, activeMemories);
+      }
 
       const modelContent = response.candidates?.[0]?.content ?? null;
-      const functionCalls = (response.functionCalls ?? []).map((fc) => ({
-        id: fc.id,
-        name: fc.name ?? '',
-        args: (fc.args ?? {}) as Record<string, unknown>
-      }));
 
       const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
       const groundingLinks = groundingChunks
@@ -619,17 +1080,22 @@ async function createServer() {
         .filter((x): x is { label: string; url: string } => x !== null)
         .slice(0, 4);
 
-      const updatedContents = modelContent
-        ? [...conversationContents, modelContent]
-        : conversationContents;
-
       res.json({
         transcript,
         replyText: (response.text ?? '').trim(),
-        functionCalls,
+        functionCalls: remainingClientCalls,
+        preResolvedToolResponses:
+          preResolvedToolResponses.length > 0 ? preResolvedToolResponses : undefined,
+        memoryUpdates: memoryUpdates.map((m) => ({
+          action: m.action,
+          label: m.label,
+          item: m.item,
+          memories: m.memories
+        })),
+        memories: activeMemories,
         groundingLinks,
         modelContent,
-        contents: updatedContents
+        contents: workingContents
       });
     } catch (err) {
       const mapped = mapGeminiError(err);
@@ -723,6 +1189,7 @@ async function createServer() {
     let session: Session | null = null;
     let isClosed = false;
     let connecting = false;
+    let liveClientId = 'default';
     const pendingAudioBeforeReady: string[] = [];
 
     const safeSend = (payload: Record<string, unknown>) => {
@@ -733,10 +1200,14 @@ async function createServer() {
 
     const connectLiveSession = async (
       voiceName: string,
-      context: Record<string, unknown> | undefined
+      context: Record<string, unknown> | undefined,
+      clientIdRaw?: unknown,
+      clientMemoriesSnapshot?: unknown
     ) => {
       if (connecting || session || isClosed) return;
       connecting = true;
+      liveClientId = sanitizeClientId(clientIdRaw);
+      const initialMemories = getClientMemories(liveClientId, clientMemoriesSnapshot);
       const safeVoice = ALLOWED_VOICES.has(voiceName) ? voiceName : 'Kore';
 
       try {
@@ -755,7 +1226,7 @@ async function createServer() {
             inputAudioTranscription: {},
             outputAudioTranscription: {},
             tools: [{ functionDeclarations: LIVE_TOOLS }],
-            systemInstruction: buildSystemInstruction(context, true)
+            systemInstruction: buildSystemInstruction(context, true, initialMemories)
           },
           callbacks: {
             onopen: () => {
@@ -795,7 +1266,26 @@ async function createServer() {
                 for (const fc of calls) {
                   const name = fc.name ?? '';
                   const args = (fc.args ?? {}) as Record<string, unknown>;
-                  if (name === 'web_research') {
+                  if (MEMORY_TOOL_NAMES.has(name)) {
+                    const execMem = executeMemoryTool(liveClientId, name, args);
+                    safeSend({
+                      type: 'memory_updated',
+                      action: execMem.action,
+                      label: execMem.label,
+                      item: execMem.item,
+                      memories: execMem.memories
+                    });
+                    session?.sendToolResponse({
+                      functionResponses: [
+                        {
+                          id: fc.id,
+                          name,
+                          response: execMem.toolResponse,
+                          scheduling: FunctionResponseScheduling.WHEN_IDLE
+                        }
+                      ]
+                    });
+                  } else if (name === 'web_research') {
                     const query = typeof args.query === 'string' ? args.query.trim() : '';
                     void (async () => {
                       try {
@@ -881,7 +1371,7 @@ async function createServer() {
 
     const autoInitTimer = setTimeout(() => {
       if (!session && !connecting && !isClosed) {
-        void connectLiveSession('Kore', undefined);
+        void connectLiveSession('Kore', undefined, 'default', undefined);
       }
     }, 1200);
 
@@ -889,6 +1379,8 @@ async function createServer() {
       try {
         const msg = JSON.parse(rawData.toString()) as {
           type?: string;
+          clientId?: string;
+          memories?: unknown;
           voiceName?: string;
           context?: Record<string, unknown>;
           data?: string;
@@ -902,7 +1394,12 @@ async function createServer() {
 
         if (msg.type === 'setup') {
           clearTimeout(autoInitTimer);
-          void connectLiveSession(msg.voiceName || 'Kore', msg.context);
+          void connectLiveSession(
+            msg.voiceName || 'Kore',
+            msg.context,
+            msg.clientId,
+            msg.memories
+          );
           return;
         }
 

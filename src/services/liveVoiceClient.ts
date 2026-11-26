@@ -2,7 +2,9 @@ import {
   AssistantContextSnapshot,
   AssistantFunctionCall,
   AssistantFunctionResponseItem,
+  AssistantMemoryItem,
   AssistantVoiceName,
+  MemoryUpdateEvent,
   VoiceExternalLink
 } from '../types/voiceAssistant';
 
@@ -16,6 +18,7 @@ export interface LiveVoiceCallbacks {
   onTurnComplete: () => void;
   onToolCalls: (calls: AssistantFunctionCall[]) => void;
   onGroundingLinks: (links: VoiceExternalLink[]) => void;
+  onMemoryUpdated: (event: MemoryUpdateEvent) => void;
   onError: (message: string) => void;
   onClose: () => void;
 }
@@ -82,7 +85,12 @@ export class LiveVoiceSession {
     this.callbacks = callbacks;
   }
 
-  async start(voiceName: AssistantVoiceName, context: AssistantContextSnapshot): Promise<void> {
+  async start(
+    voiceName: AssistantVoiceName,
+    context: AssistantContextSnapshot,
+    clientId?: string,
+    memories?: AssistantMemoryItem[]
+  ): Promise<void> {
     if (this.closed) return;
     this.callbacks.onStateChange('connecting');
 
@@ -120,7 +128,9 @@ export class LiveVoiceSession {
         JSON.stringify({
           type: 'setup',
           voiceName,
-          context
+          context,
+          clientId,
+          memories
         })
       );
       this.startMicPipeline();
@@ -137,6 +147,10 @@ export class LiveVoiceSession {
           message?: string;
           calls?: AssistantFunctionCall[];
           links?: VoiceExternalLink[];
+          action?: MemoryUpdateEvent['action'];
+          label?: string;
+          item?: AssistantMemoryItem;
+          memories?: AssistantMemoryItem[];
         };
 
         switch (msg.type) {
@@ -182,6 +196,16 @@ export class LiveVoiceSession {
           case 'grounding_links':
             if (Array.isArray(msg.links) && msg.links.length > 0) {
               this.callbacks.onGroundingLinks(msg.links);
+            }
+            break;
+          case 'memory_updated':
+            if (Array.isArray(msg.memories)) {
+              this.callbacks.onMemoryUpdated({
+                action: msg.action ?? 'learned',
+                label: msg.label ?? 'Memoria actualizada',
+                item: msg.item,
+                memories: msg.memories
+              });
             }
             break;
           case 'error':

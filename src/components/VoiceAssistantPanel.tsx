@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Brain,
   CheckCircle2,
   ExternalLink,
   Mic,
@@ -20,6 +21,8 @@ import {
   AssistantContextSnapshot,
   AssistantFunctionCall,
   AssistantFunctionResponseItem,
+  AssistantMemoryCategory,
+  AssistantMemoryItem,
   AssistantVoiceName,
   VoiceActionBadge,
   VoiceChatMessage,
@@ -31,6 +34,13 @@ import {
   requestAssistantTurn,
   speakWithBrowserFallback
 } from '../services/voiceAssistantClient';
+import {
+  deleteMemoryRemote,
+  getOrCreateClientId,
+  loadLocalMemories,
+  saveLocalMemories,
+  syncMemoriesWithServer
+} from '../services/memoryStore';
 import { LiveSessionState, LiveVoiceSession } from '../services/liveVoiceClient';
 import { CUPERTINO_SPRING, FAST_EASE, SNAPPY_SPRING } from './MotionPrimitives';
 
@@ -61,6 +71,36 @@ function appendTranscriptFragment(prev: string, fragment: string): string {
   return needsSpace ? `${prev} ${clean}` : `${prev}${clean}`;
 }
 
+const MEMORY_CATEGORY_META: Record<
+  AssistantMemoryCategory,
+  { label: string; badgeClass: string }
+> = {
+  identity: {
+    label: 'Identidad',
+    badgeClass: 'bg-blue-500/20 text-blue-300 border-blue-500/35'
+  },
+  preference: {
+    label: 'Preferencia',
+    badgeClass: 'bg-purple-500/20 text-purple-300 border-purple-500/35'
+  },
+  habit: {
+    label: 'Hábito',
+    badgeClass: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/35'
+  },
+  device_context: {
+    label: 'Equipo',
+    badgeClass: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/35'
+  },
+  correction: {
+    label: 'Aprendizaje',
+    badgeClass: 'bg-amber-500/20 text-amber-300 border-amber-500/35'
+  },
+  fact: {
+    label: 'Dato',
+    badgeClass: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/35'
+  }
+};
+
 export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   isOpen,
   onSetOpen,
@@ -83,6 +123,13 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [voiceName, setVoiceName] = useState<AssistantVoiceName>('Kore');
   const [micError, setMicError] = useState<string | null>(null);
+
+  // Adaptive Memory & Continuous Learning State
+  const clientIdRef = useRef<string>(getOrCreateClientId());
+  const [memories, setMemories] = useState<AssistantMemoryItem[]>(() => loadLocalMemories());
+  const memoriesRef = useRef<AssistantMemoryItem[]>(memories);
+  memoriesRef.current = memories;
+  const [showMemories, setShowMemories] = useState(false);
 
   // Real-Time Gemini Live State
   const [liveActive, setLiveActive] = useState(false);
@@ -111,6 +158,36 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   executeFnRef.current = executeFunctionCall;
   const getContextRef = useRef(getContextSnapshot);
   getContextRef.current = getContextSnapshot;
+
+  const applyServerMemories = useCallback((next: AssistantMemoryItem[]) => {
+    memoriesRef.current = next;
+    setMemories(next);
+    saveLocalMemories(next);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void syncMemoriesWithServer(clientIdRef.current, memoriesRef.current).then((merged) => {
+      if (active) {
+        memoriesRef.current = merged;
+        setMemories(merged);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleDeleteMemory = async (memoryId: string) => {
+    const previous = memoriesRef.current;
+    const optimistic =
+      memoryId === 'all' ? [] : previous.filter((item) => item.id !== memoryId);
+    applyServerMemories(optimistic);
+    const synced = await deleteMemoryRemote(clientIdRef.current, memoryId);
+    if (synced) {
+      applyServerMemories(synced);
+    }
+  };
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -298,6 +375,17 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         }
         setLivePendingLinks([...liveLinksRef.current]);
       },
+      onMemoryUpdated: (ev) => {
+        applyServerMemories(ev.memories);
+        const badge: VoiceActionBadge = {
+          id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: ev.label,
+          status: ev.action === 'forgotten' ? 'warning' : 'ok',
+          scope: 'in-app'
+        };
+        liveBadgesRef.current = [...liveBadgesRef.current, badge];
+        setLivePendingBadges([...liveBadgesRef.current]);
+      },
       onError: (msg) => {
         setMicError(msg);
       },
@@ -318,7 +406,12 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     setLiveMicMuted(false);
 
     try {
-      await session.start(voiceName, getContextRef.current());
+      await session.start(
+        voiceName,
+        getContextRef.current(),
+        clientIdRef.current,
+        memoriesRef.current
+      );
     } catch {
       session.close();
       liveSessionRef.current = null;
@@ -389,6 +482,8 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
 
     try {
       let turn = await requestAssistantTurn({
+        clientId: clientIdRef.current,
+        memories: memoriesRef.current,
         userText: params.userText,
         audioBase64: params.audioBase64,
         audioMimeType: params.audioMimeType,
@@ -407,11 +502,32 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
 
       const collectedBadges: VoiceActionBadge[] = [];
       const collectedLinks: VoiceExternalLink[] = [];
+
+      const consumeMemoryState = (t: typeof turn) => {
+        if (Array.isArray(t.memories)) {
+          applyServerMemories(t.memories);
+        }
+        if (Array.isArray(t.memoryUpdates)) {
+          for (const upd of t.memoryUpdates) {
+            collectedBadges.push({
+              id: `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              label: upd.label,
+              status: upd.action === 'forgotten' ? 'warning' : 'ok',
+              scope: 'in-app'
+            });
+          }
+        }
+      };
+
+      consumeMemoryState(turn);
+
       let safetyLoop = 0;
 
       while (turn.functionCalls.length > 0 && safetyLoop < 4) {
         safetyLoop += 1;
-        const functionResponses: AssistantFunctionResponseItem[] = [];
+        const functionResponses: AssistantFunctionResponseItem[] = [
+          ...(turn.preResolvedToolResponses ?? [])
+        ];
 
         for (const call of turn.functionCalls) {
           const execResult = await executeFunctionCall(call);
@@ -425,11 +541,14 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         }
 
         turn = await requestAssistantTurn({
+          clientId: clientIdRef.current,
+          memories: memoriesRef.current,
           contents: geminiHistoryRef.current,
           functionResponses,
           context: getContextSnapshot()
         });
         geminiHistoryRef.current = turn.contents;
+        consumeMemoryState(turn);
       }
 
       if (turn.groundingLinks && turn.groundingLinks.length > 0) {
@@ -797,6 +916,24 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
 
                 <button
                   type="button"
+                  onClick={() => setShowMemories((prev) => !prev)}
+                  title="Ver memoria y aprendizaje de la IA"
+                  className={`relative p-2 rounded-xl border transition-colors cursor-pointer ${
+                    showMemories
+                      ? 'bg-indigo-600/30 border-indigo-400/50 text-indigo-200'
+                      : 'bg-zinc-900 hover:bg-zinc-800 border-white/10 text-zinc-300'
+                  }`}
+                >
+                  <Brain className="w-3.5 h-3.5" />
+                  {memories.length > 0 && (
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-indigo-500 text-white text-[9.5px] font-mono font-bold flex items-center justify-center">
+                      {memories.length}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
                   onClick={handleClearHistory}
                   title="Limpiar conversación"
                   className="p-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
@@ -814,6 +951,98 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Adaptive Memory Inspector Panel */}
+            <AnimatePresence>
+              {showMemories && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  transition={FAST_EASE}
+                  className="border-b border-white/10 bg-[#131722] overflow-hidden shrink-0"
+                >
+                  <div className="p-3.5 max-h-[260px] flex flex-col gap-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="text-[12.5px] font-bold text-white flex items-center gap-1.5">
+                          <Brain className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                          <span>Memoria y aprendizaje ({memories.length})</span>
+                        </h3>
+                        <p className="text-[10.5px] text-zinc-400 truncate">
+                          Datos, hábitos y correcciones aprendidos en tiempo real.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {memories.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMemory('all')}
+                            className="px-2 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-[10.5px] font-semibold text-rose-300 cursor-pointer transition-colors"
+                          >
+                            Borrar todo
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setShowMemories(false)}
+                          className="px-2 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-[10.5px] font-medium text-zinc-300 cursor-pointer"
+                        >
+                          Cerrar
+                        </button>
+                      </div>
+                    </div>
+
+                    {memories.length === 0 ? (
+                      <div className="px-3 py-4 rounded-xl bg-black/30 border border-white/[0.06] text-[11.5px] text-zinc-400 text-center">
+                        Aún no hay recuerdos guardados. Cuéntame tu nombre, qué apps usas más o cómo prefieres que responda y lo aprenderé automáticamente.
+                      </div>
+                    ) : (
+                      <div className="overflow-y-auto space-y-1.5 pr-1">
+                        {memories.map((item) => {
+                          const meta = MEMORY_CATEGORY_META[item.category] ?? MEMORY_CATEGORY_META.fact;
+                          return (
+                            <div
+                              key={item.id}
+                              className="flex items-start justify-between gap-2 p-2.5 rounded-xl bg-black/35 border border-white/[0.07]"
+                            >
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded-md border text-[9.5px] font-semibold uppercase ${meta.badgeClass}`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                  {item.reinforcements > 1 && (
+                                    <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[9.5px] font-mono text-zinc-300">
+                                      x{item.reinforcements}
+                                    </span>
+                                  )}
+                                  <span className="text-[10px] font-mono text-zinc-500 truncate">
+                                    {item.key}
+                                  </span>
+                                </div>
+                                <p className="text-[12px] text-zinc-100 leading-snug break-words">
+                                  {item.content}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteMemory(item.id)}
+                                title="Olvidar este dato"
+                                className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-300 hover:bg-rose-500/15 transition-colors cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Conversation Feed */}
             <div className="flex-1 overflow-y-auto p-3.5 space-y-3">

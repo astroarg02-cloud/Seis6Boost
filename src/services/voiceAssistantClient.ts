@@ -62,6 +62,8 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export async function requestAssistantTurn(payload: {
+  clientId?: string;
+  memories?: unknown[];
   userText?: string;
   alternatives?: string[];
   audioBase64?: string;
@@ -88,6 +90,11 @@ export async function requestAssistantTurn(payload: {
     transcript: data.transcript ?? payload.userText ?? '',
     replyText: data.replyText ?? '',
     functionCalls: Array.isArray(data.functionCalls) ? data.functionCalls : [],
+    preResolvedToolResponses: Array.isArray(data.preResolvedToolResponses)
+      ? data.preResolvedToolResponses
+      : undefined,
+    memoryUpdates: Array.isArray(data.memoryUpdates) ? data.memoryUpdates : undefined,
+    memories: Array.isArray(data.memories) ? data.memories : undefined,
     groundingLinks: Array.isArray(data.groundingLinks) ? data.groundingLinks : [],
     modelContent: data.modelContent ?? null,
     contents: Array.isArray(data.contents) ? data.contents : []
