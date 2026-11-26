@@ -19,7 +19,13 @@ import {
   Wifi,
   Zap
 } from 'lucide-react';
-import { LogEntry, PrivilegeState, SystemMetrics, CpuProfile } from '../types/opticboost';
+import {
+  BackgroundGuardianStats,
+  LogEntry,
+  PrivilegeState,
+  SystemMetrics,
+  CpuProfile
+} from '../types/opticboost';
 import {
   DiagnosticReport,
   PerformanceFault,
@@ -36,6 +42,8 @@ interface FaultDiagnosticsProps {
   touchBoost: boolean;
   serviceOn: boolean;
   repairedIds: Set<string>;
+  guardianStats: BackgroundGuardianStats;
+  onToggleGuardian: (enabled: boolean) => void;
   onMarkRepaired: (faultId: string) => void;
   onSyncAfterRepair: (repairedIds: string[]) => void;
   onAddLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>) => void;
@@ -69,6 +77,8 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
   touchBoost,
   serviceOn,
   repairedIds,
+  guardianStats,
+  onToggleGuardian,
   onMarkRepaired,
   onSyncAfterRepair,
   onAddLog,
@@ -341,6 +351,55 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Autonomous Background Guardian Bar */}
+        <div className="mt-4 pt-4 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start space-x-3">
+            <div
+              className={`p-2 rounded-xl border shrink-0 ${
+                serviceOn && privState.mode !== 'none'
+                  ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                  : 'bg-zinc-900 text-zinc-400 border-white/10'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex items-center space-x-2">
+                <span className="text-[13.5px] font-semibold text-white">
+                  Guardián Automático en Segundo Plano
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold border ${
+                    serviceOn && privState.mode !== 'none'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : 'bg-zinc-800 text-zinc-400 border-white/10'
+                  }`}
+                >
+                  {serviceOn && privState.mode !== 'none' ? 'ACTIVO 24/7' : 'INACTIVO'}
+                </span>
+              </div>
+              <p className="text-[12px] text-zinc-400 mt-0.5">
+                {serviceOn && privState.mode !== 'none'
+                  ? `${guardianStats.lastAction} · ${guardianStats.fixesCount} arreglos · +${guardianStats.ramFreedTotalMb} MB RAM · ${guardianStats.thermalDropsCount} enfriamientos`
+                  : 'Repara fallas solo, libera RAM cuando baja del 32% y enfría el SoC si sube de 40.5°C.'}
+              </p>
+            </div>
+          </div>
+
+          <motion.button
+            whileTap={{ scale: 0.96 }}
+            transition={CUPERTINO_SPRING}
+            onClick={() => onToggleGuardian(!serviceOn)}
+            className={`px-4 py-2 rounded-xl text-[12.5px] font-semibold transition-colors shrink-0 border transform-gpu ${
+              serviceOn && privState.mode !== 'none'
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/35'
+                : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400/30'
+            }`}
+          >
+            {serviceOn && privState.mode !== 'none' ? 'Guardián Activo ✓' : 'Activar Auto-Reparación'}
+          </motion.button>
+        </div>
       </MotionCard>
 
       {/* Fault List Grid */}

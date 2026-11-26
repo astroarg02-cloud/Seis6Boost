@@ -1,4 +1,4 @@
-name: Build Seis6 Boost APK
+name: Build Boost6 APK
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
 
 jobs:
   build_apk:
-    name: Compilar APK Release (Seis6 Boost)
+    name: Compilar APK Release (Boost6)
     runs-on: ubuntu-latest
 
     steps:
@@ -99,7 +99,7 @@ jobs:
       - name: Subir APKs como Artifacts de GitHub Actions
         uses: actions/upload-artifact@v4
         with:
-          name: Seis6-Boost-APK
+          name: Boost6-APK
           path: |
             ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
             ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk

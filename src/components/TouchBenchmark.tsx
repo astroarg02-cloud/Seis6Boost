@@ -183,7 +183,7 @@ export const TouchBenchmark: React.FC = () => {
             }`}
           >
             <Zap className={`w-4 h-4 ${isOpticBoostMode ? 'text-amber-300' : 'text-zinc-400'}`} />
-            <span>{isOpticBoostMode ? 'Modo Seis6 Boost 300Hz' : 'Modo Stock (120Hz)'}</span>
+            <span>{isOpticBoostMode ? 'Modo Boost6 300Hz' : 'Modo Stock (120Hz)'}</span>
           </motion.button>
 
           <motion.button
@@ -248,7 +248,7 @@ export const TouchBenchmark: React.FC = () => {
       <div className="p-4 rounded-2xl bg-zinc-900/40 border border-white/5 text-[13px] text-zinc-300 space-y-2">
         <div className="font-semibold text-white flex items-center space-x-2">
           <ShieldCheck className="w-4 h-4 text-blue-400" />
-          <span>¿Cómo logra Seis6 Boost una respuesta táctil instantánea en Android?</span>
+          <span>¿Cómo logra Boost6 una respuesta táctil instantánea en Android?</span>
         </div>
         <p className="text-zinc-400 leading-relaxed text-[12.5px]">
           1. <strong className="text-zinc-200">setprop debug.touch.filter 0:</strong> Desactiva los filtros de suavizado artificiales del framework de Android que causan 4 a 12 ms de retraso de entrada percibido en juegos competitivos.

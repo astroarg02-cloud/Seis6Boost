@@ -126,7 +126,7 @@ export const PermissionModal: React.FC<PermissionModalProps> = ({
             <p className="text-zinc-400 leading-relaxed text-[12px]">
               {privState.transport === 'webusb'
                 ? isRootReq
-                  ? 'Al autorizar, Seis6 Boost ejecutará `su -c "id"` en tu teléfono conectado para desbloquear el gobernador CPU, sysctl TCP, drop_caches y 300Hz.'
+                  ? 'Al autorizar, Boost6 ejecutará `su -c "id"` en tu teléfono conectado para desbloquear el gobernador CPU, sysctl TCP, drop_caches y 300Hz.'
                   : 'Tu teléfono ya está conectado por WebUSB ADB (UID 2000 shell, equivalente a Shizuku).'
                 : 'Un navegador web no puede invocar `su` ni el Binder de Shizuku del mismo teléfono por seguridad de Android. Tienes 2 formas reales de ejecutarlo:'}
             </p>

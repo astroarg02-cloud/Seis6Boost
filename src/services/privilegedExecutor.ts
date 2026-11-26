@@ -103,7 +103,7 @@ class PrivilegedExecutorService {
       }
 
       if (!this.credentialStore) {
-        this.credentialStore = new AdbWebCredentialStore('Seis6 Boost');
+        this.credentialStore = new AdbWebCredentialStore('Boost6');
       }
 
       const connection = await usbDevice.connect();

@@ -53,3 +53,26 @@ export interface LogEntry {
   mode: PrivMode;
   realExecution?: boolean;
 }
+
+export interface BackgroundGuardianConfig {
+  autoFixFaults: boolean;
+  autoRamGuard: boolean;
+  autoThermalGuard: boolean;
+  notifyOptimizations: boolean;
+}
+
+export interface BackgroundNotificationItem {
+  id: string;
+  title: string;
+  body: string;
+  category: 'ram' | 'thermal' | 'fault' | 'system';
+  timestamp: string;
+}
+
+export interface BackgroundGuardianStats {
+  fixesCount: number;
+  ramFreedTotalMb: number;
+  thermalDropsCount: number;
+  lastAction: string;
+  lastRunAt: string | null;
+}

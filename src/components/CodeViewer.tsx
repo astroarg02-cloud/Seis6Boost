@@ -20,7 +20,7 @@ export const CodeViewer: React.FC = () => {
         <div className="p-4 border-b border-white/10 bg-zinc-950/40">
           <a
             href="/assets/aistudio/opticboost-flutter_v2_f4581df7.zip"
-            download="seis6-boost-flutter.zip"
+            download="boost6-flutter.zip"
             className="w-full py-2.5 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[13px] flex items-center justify-center space-x-2 transition-all shadow-lg shadow-blue-600/30 group"
           >
             <Download className="w-4 h-4 transition-transform group-hover:-translate-y-0.5" />

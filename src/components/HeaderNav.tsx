@@ -44,14 +44,14 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
           >
             <img
               src="/assets/aistudio/1795533739884_8e5d1d5c.jpg"
-              alt="Seis6 Boost Icon"
+              alt="Boost6 Icon"
               className="w-full h-full object-cover rounded-[13px]"
             />
           </motion.div>
 
           <div>
             <div className="flex items-center space-x-2">
-              <span className="text-[17px] font-bold text-white tracking-tight">Seis6 Boost</span>
+              <span className="text-[17px] font-bold text-white tracking-tight">Boost6</span>
               <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                 SHIZUKU / ROOT
               </span>
@@ -117,7 +117,7 @@ export const HeaderNav: React.FC<HeaderNavProps> = ({
 
           <a
             href="/assets/aistudio/opticboost-flutter_v2_f4581df7.zip"
-            download="seis6-boost-flutter.zip"
+            download="boost6-flutter.zip"
             className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-blue-400 hover:text-blue-300 border border-blue-500/30 transition-colors flex items-center space-x-1.5 text-[12px] font-semibold"
             title="Descargar paquete Flutter"
           >

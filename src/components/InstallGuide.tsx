@@ -12,7 +12,7 @@ export const InstallGuide: React.FC = () => {
 
   const codeSnippets = {
     adbShizuku: 'adb shell sh /sdcard/Android/data/moe.shizuku.privileged.api/start.sh',
-    githubPush: 'cd opticboost\ngit init\ngit add -A\ngit commit -m "Seis6 Boost v2.0"\ngit branch -M main\ngit remote add origin https://github.com/TU_USUARIO/seis6-boost.git\ngit push -u origin main',
+    githubPush: 'cd opticboost\ngit init\ngit add -A\ngit commit -m "Boost6 v2.0"\ngit branch -M main\ngit remote add origin https://github.com/TU_USUARIO/boost6.git\ngit push -u origin main',
     flutterBuild: 'flutter create . --org com.opticboost --project-name opticboost --platforms=android\n# Sobrescribe lib/, pubspec.yaml y android/app/ con los del ZIP\nflutter pub get\nflutter build apk --release',
     gradleDeps: 'implementation "dev.rikka.shizuku:api:13.1.5"\nimplementation "dev.rikka.shizuku:provider:13.1.5"',
     testTrim: 'adb shell pm trim-caches 999G\nadb shell am kill-all',
@@ -26,7 +26,7 @@ export const InstallGuide: React.FC = () => {
         <div>
           <h2 className="text-[24px] font-bold text-white flex items-center space-x-2.5">
             <Smartphone className="w-6 h-6 text-blue-400" />
-            <span>Guía de Instalación y Despliegue de Seis6 Boost</span>
+            <span>Guía de Instalación y Despliegue de Boost6</span>
           </h2>
           <p className="text-[14px] text-zinc-400 mt-1">
             Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺® · Compila tu APK desde GitHub Actions o localmente con Flutter.
@@ -35,7 +35,7 @@ export const InstallGuide: React.FC = () => {
 
         <a
           href="/assets/aistudio/opticboost-flutter_v2_f4581df7.zip"
-          download="seis6-boost-flutter.zip"
+          download="boost6-flutter.zip"
           className="px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-[13px] flex items-center space-x-2 transition-all shadow-lg shadow-blue-600/30 shrink-0"
         >
           <Download className="w-4 h-4" />
@@ -67,8 +67,8 @@ export const InstallGuide: React.FC = () => {
         <ol className="list-decimal list-inside text-[13px] text-zinc-300 space-y-1.5 pl-1">
           <li>Descarga y descomprime el ZIP; entra a la carpeta <code className="text-blue-300">opticboost/</code>.</li>
           <li>Sube <strong className="text-white">todo el contenido interno</strong> (incluyendo la carpeta oculta <code className="text-blue-300">.github/</code>) a tu repositorio de GitHub.</li>
-          <li>Ve a la pestaña <strong className="text-white">Actions</strong> &rarr; selecciona <strong className="text-white">Build Seis6 Boost APK</strong> (se ejecuta automático al hacer push).</li>
-          <li>Al finalizar, descarga el artefacto <strong className="text-emerald-300">Seis6-Boost-APK</strong> con <code className="text-zinc-200">app-arm64-v8a-release.apk</code> y <code className="text-zinc-200">app-release.apk</code>.</li>
+          <li>Ve a la pestaña <strong className="text-white">Actions</strong> &rarr; selecciona <strong className="text-white">Build Boost6 APK</strong> (se ejecuta automático al hacer push).</li>
+          <li>Al finalizar, descarga el artefacto <strong className="text-emerald-300">Boost6-APK</strong> con <code className="text-zinc-200">app-arm64-v8a-release.apk</code> y <code className="text-zinc-200">app-release.apk</code>.</li>
         </ol>
 
         <div className="relative p-3.5 rounded-xl bg-black/70 font-mono text-[12px] text-zinc-300 border border-white/10">
@@ -133,7 +133,7 @@ export const InstallGuide: React.FC = () => {
             <li>Instala <strong className="text-zinc-200">Shizuku</strong> desde Google Play o GitHub.</li>
             <li>Activa las <strong className="text-zinc-200">Opciones de desarrollador</strong> y <strong className="text-zinc-200">Depuración inalámbrica</strong>.</li>
             <li>Enlaza el puerto y código de emparejamiento desde la app de Shizuku.</li>
-            <li>Abre <strong className="text-zinc-200">Seis6 Boost</strong> y pulsa &quot;Autorizar Shizuku&quot;.</li>
+            <li>Abre <strong className="text-zinc-200">Boost6</strong> y pulsa &quot;Autorizar Shizuku&quot;.</li>
           </ol>
 
           <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-[12px] text-emerald-300">
@@ -175,7 +175,7 @@ export const InstallGuide: React.FC = () => {
           </div>
 
           <p className="text-[13px] text-zinc-400 leading-relaxed">
-            Puedes probar los mismos comandos de Seis6 Boost directamente en tu teléfono conectado por USB con el comando ADB:
+            Puedes probar los mismos comandos de Boost6 directamente en tu teléfono conectado por USB con el comando ADB:
           </p>
 
           <div className="relative p-3 rounded-xl bg-black/60 font-mono text-[11.5px] text-zinc-300 border border-white/10">

@@ -54,7 +54,7 @@ export const ShellTerminal: React.FC<ShellTerminalProps> = ({
           </div>
           <div className="flex items-center space-x-2 text-[13px] font-semibold text-zinc-300">
             <Terminal className="w-4 h-4 text-blue-400" />
-            <span>Seis6 Boost Interactive Shell (ADB / Shizuku / Root)</span>
+            <span>Boost6 Interactive Shell (ADB / Shizuku / Root)</span>
           </div>
         </div>
 
@@ -138,7 +138,7 @@ export const ShellTerminal: React.FC<ShellTerminalProps> = ({
       {/* Output Console Log */}
       <div className="flex-1 min-h-0 p-5 overflow-y-auto space-y-3.5 text-[12px] leading-relaxed">
         <div className="text-zinc-500 text-[11px] pb-2 border-b border-white/5">
-          Seis6 Boost Privileged Execution Engine · MethodChannel: &quot;opticboost/shizuku&quot; &amp; WebUSB ADB
+          Boost6 Privileged Execution Engine · MethodChannel: &quot;opticboost/shizuku&quot; &amp; WebUSB ADB
           <br />
           {activeMode === 'none'
             ? 'Estado: Esperando autorización Shizuku o Root en el Dashboard.'

@@ -231,6 +231,30 @@ export async function scanSystemFaults(
       fixCommands: ['dumpsys deviceidle whitelist +com.opticboost.app'],
       fixed: dozeWhitelisted
     });
+
+    // 9. Thermal Rise / SoC Overheating
+    const rawTemp = parseFloat(probe.TEMP_RAW || '0');
+    const tempC = rawTemp > 1000 ? rawTemp / 1000 : rawTemp > 0 ? rawTemp : snapshot.metrics.tempC;
+    const thermalFaulty = tempC >= 40.5;
+    faults.push({
+      id: 'thermal_throttling',
+      title: 'Subida de Temperatura y Throttling Térmico',
+      category: 'thermal',
+      severity: tempC >= 43.5 ? 'critical' : thermalFaulty ? 'warning' : 'ok',
+      detectedValue: `${tempC.toFixed(1)}°C`,
+      targetValue: '< 39.0°C',
+      description: thermalFaulty
+        ? 'El SoC supera el umbral térmico óptimo; procesos en segundo plano y escaneos WiFi están generando calor sostenido.'
+        : 'Temperatura del SoC en rango fresco y estable.',
+      impact: 'Reduce 2–5°C y evita caídas de FPS por thermal throttling',
+      requiresRoot: false,
+      fixCommands: [
+        'am kill-all',
+        'pm trim-caches 999G',
+        'settings put global wifi_scan_throttle_enabled 1'
+      ],
+      fixed: !thermalFaulty
+    });
   } else {
     // Evaluate live state snapshot (Browser / Authorized mode)
     const usedRatio =
@@ -392,6 +416,29 @@ export async function scanSystemFaults(
       requiresRoot: false,
       fixCommands: ['dumpsys deviceidle whitelist +com.opticboost.app'],
       fixed: dozeFixed
+    });
+
+    const thermalFaulty =
+      snapshot.metrics.tempC >= 40.5 && !snapshot.repairedIds.has('thermal_throttling');
+    faults.push({
+      id: 'thermal_throttling',
+      title: 'Subida de Temperatura y Throttling Térmico',
+      category: 'thermal',
+      severity:
+        !thermalFaulty ? 'ok' : snapshot.metrics.tempC >= 43.5 ? 'critical' : 'warning',
+      detectedValue: `${snapshot.metrics.tempC.toFixed(1)}°C`,
+      targetValue: '< 39.0°C',
+      description: thermalFaulty
+        ? 'El SoC supera 40.5°C; procesos zombi y carga continua elevan la temperatura y provocan estrangulamiento térmico.'
+        : 'Temperatura del SoC en rango fresco y controlado.',
+      impact: 'Baja entre 2°C y 4.5°C liberando carga térmica',
+      requiresRoot: false,
+      fixCommands: [
+        'am kill-all',
+        'pm trim-caches 999G',
+        'settings put global wifi_scan_throttle_enabled 1'
+      ],
+      fixed: !thermalFaulty
     });
   }
 

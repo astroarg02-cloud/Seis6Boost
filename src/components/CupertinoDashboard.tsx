@@ -16,9 +16,15 @@ import {
   Usb,
   Lock,
   Unlock,
-  ArrowRight
+  ArrowRight,
+  Bell,
+  BellOff,
+  Trash2
 } from 'lucide-react';
 import {
+  BackgroundGuardianConfig,
+  BackgroundGuardianStats,
+  BackgroundNotificationItem,
   CpuProfile,
   DeviceInfo,
   SystemMetrics,
@@ -28,6 +34,7 @@ import {
 import { COMMAND_DEFINITIONS, getGovernorCommand, getAnimationCommand } from '../data/commands';
 import { detectRealDevice, RealDetectionResult } from '../services/deviceDetector';
 import { privilegedExecutor, PrivilegedException } from '../services/privilegedExecutor';
+import { requestBrowserNotificationPermission } from '../services/notificationService';
 import { CUPERTINO_SPRING, FAST_EASE, GpuProgressBar, MotionCard } from './MotionPrimitives';
 
 interface CupertinoDashboardProps {
@@ -41,6 +48,9 @@ interface CupertinoDashboardProps {
   serviceOn: boolean;
   healthScore: number;
   pendingFaultsCount: number;
+  guardianConfig: BackgroundGuardianConfig;
+  guardianStats: BackgroundGuardianStats;
+  notifications: BackgroundNotificationItem[];
   onSetDevice: (dev: DeviceInfo | null) => void;
   onSetRealHardware: (res: RealDetectionResult | null) => void;
   onSetMetrics: React.Dispatch<React.SetStateAction<SystemMetrics>>;
@@ -48,6 +58,9 @@ interface CupertinoDashboardProps {
   onSetNetBoost: (v: boolean) => void;
   onSetTouchBoost: (v: boolean) => void;
   onSetServiceOn: (v: boolean) => void;
+  onSetGuardianConfig: React.Dispatch<React.SetStateAction<BackgroundGuardianConfig>>;
+  onTestNotification: () => void;
+  onClearNotifications: () => void;
   onUpdateRepairedIds: (add: string[], remove?: string[]) => void;
   onRequestPermission: (mode: 'shizuku' | 'root') => void;
   onAddLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>) => void;
@@ -189,6 +202,9 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
   serviceOn,
   healthScore,
   pendingFaultsCount,
+  guardianConfig,
+  guardianStats,
+  notifications,
   onSetDevice,
   onSetRealHardware,
   onSetMetrics,
@@ -196,6 +212,9 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
   onSetNetBoost,
   onSetTouchBoost,
   onSetServiceOn,
+  onSetGuardianConfig,
+  onTestNotification,
+  onClearNotifications,
   onUpdateRepairedIds,
   onRequestPermission,
   onAddLog,
@@ -550,8 +569,8 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
     setBusy('Servicio');
     try {
       const cmd = v
-        ? 'dumpsys deviceidle whitelist +com.opticboost.app 2>/dev/null || echo "FGS Seis6 Boost started (ID 701)"'
-        : 'echo "FGS Seis6 Boost stopped"';
+        ? 'dumpsys deviceidle whitelist +com.opticboost.app 2>/dev/null || echo "FGS Boost6 started (ID 701)"'
+        : 'echo "FGS Boost6 stopped"';
       await execAndLog(cmd);
       onSetServiceOn(v);
       if (v) {
@@ -607,7 +626,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
       <div className="flex items-center justify-between pb-3 border-b border-white/5">
         <div>
           <h1 className="text-[28px] font-bold tracking-tight text-white flex items-center space-x-2">
-            <span>Seis6 Boost</span>
+            <span>Boost6</span>
             <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30">
               v2.0
             </span>
@@ -1272,27 +1291,156 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
             </button>
           </div>
 
-          {/* Row 3: Foreground service */}
-          <div className="py-3 flex items-center justify-between">
-            <div>
-              <p className="text-[14px] font-medium text-white">Servicio en segundo plano</p>
-              <p className="text-[11px] text-zinc-400">
-                Mantiene optimizaciones y limpia si RAM &lt; 15%
-              </p>
+          {/* Row 3: Autonomous Background Guardian */}
+          <div className="py-3 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <div className="flex items-center space-x-2">
+                  <p className="text-[14px] font-medium text-white">Guardián en segundo plano</p>
+                  {serviceOn && isAuthorized && (
+                    <span className="text-[9.5px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                      24/7
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  Auto-repara fallas, baja RAM &lt;32% y enfría SoC ≥40.5°C
+                </p>
+              </div>
+              <button
+                disabled={busy !== null}
+                onClick={() => handleToggleService(!serviceOn)}
+                className={`w-12 h-7 rounded-full p-0.5 transition-colors duration-200 ${
+                  serviceOn && isAuthorized ? 'bg-blue-600' : 'bg-zinc-700'
+                }`}
+              >
+                <motion.div
+                  animate={{ x: serviceOn && isAuthorized ? 20 : 0 }}
+                  transition={CUPERTINO_SPRING}
+                  className="w-6 h-6 rounded-full bg-white shadow transform-gpu"
+                />
+              </button>
             </div>
-            <button
-              disabled={busy !== null}
-              onClick={() => handleToggleService(!serviceOn)}
-              className={`w-12 h-7 rounded-full p-0.5 transition-colors duration-200 ${
-                serviceOn && isAuthorized ? 'bg-blue-600' : 'bg-zinc-700'
-              }`}
-            >
-              <motion.div
-                animate={{ x: serviceOn && isAuthorized ? 20 : 0 }}
-                transition={CUPERTINO_SPRING}
-                className="w-6 h-6 rounded-full bg-white shadow transform-gpu"
-              />
-            </button>
+
+            <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+              {[
+                {
+                  key: 'autoFixFaults' as const,
+                  label: 'Auto-Fallas',
+                  active: guardianConfig.autoFixFaults
+                },
+                {
+                  key: 'autoRamGuard' as const,
+                  label: 'Control RAM',
+                  active: guardianConfig.autoRamGuard
+                },
+                {
+                  key: 'autoThermalGuard' as const,
+                  label: 'Enfriar °C',
+                  active: guardianConfig.autoThermalGuard
+                },
+                {
+                  key: 'notifyOptimizations' as const,
+                  label: 'Notificar',
+                  active: guardianConfig.notifyOptimizations
+                }
+              ].map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => {
+                    const nextVal = !item.active;
+                    if (item.key === 'notifyOptimizations' && nextVal) {
+                      requestBrowserNotificationPermission();
+                    }
+                    onSetGuardianConfig((prev) => ({
+                      ...prev,
+                      [item.key]: nextVal
+                    }));
+                  }}
+                  className={`py-1.5 px-2 rounded-lg text-[10.5px] font-medium border transition-colors flex items-center justify-center space-x-1 ${
+                    item.active
+                      ? 'bg-blue-600/20 text-blue-300 border-blue-500/35'
+                      : 'bg-zinc-900/70 text-zinc-500 border-white/5'
+                  }`}
+                >
+                  {item.key === 'notifyOptimizations' &&
+                    (item.active ? <Bell className="w-3 h-3" /> : <BellOff className="w-3 h-3" />)}
+                  <span>
+                    {item.label}: {item.active ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            {serviceOn && isAuthorized && (
+              <div className="p-2 rounded-xl bg-black/45 border border-white/5 flex items-center justify-between text-[10.5px] font-mono">
+                <span className="text-emerald-300 truncate pr-2">
+                  {guardianStats.lastAction}
+                </span>
+                <span className="text-zinc-400 shrink-0">
+                  {guardianStats.fixesCount} arreglos · +{guardianStats.ramFreedTotalMb} MB
+                </span>
+              </div>
+            )}
+
+            {/* Background Optimization Notification Feed */}
+            <div className="p-2.5 rounded-xl bg-black/45 border border-white/5 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-1.5">
+                  <Bell className="w-3.5 h-3.5 text-blue-400" />
+                  <span className="text-[11px] font-semibold text-zinc-200">
+                    Notificaciones ({notifications.length})
+                  </span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={onTestNotification}
+                    className="text-[10px] font-medium text-blue-400 hover:text-blue-300"
+                  >
+                    Probar
+                  </button>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onClearNotifications}
+                      className="text-zinc-500 hover:text-rose-400"
+                      title="Limpiar historial"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {notifications.length === 0 ? (
+                <p className="text-[10.5px] text-zinc-500">
+                  Al activar el Guardián 24/7, cada optimización de RAM, enfriamiento o reparación aparecerá aquí y en tu sistema.
+                </p>
+              ) : (
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-0.5">
+                  {notifications.slice(0, 6).map((n) => (
+                    <div
+                      key={n.id}
+                      className="p-2 rounded-lg bg-zinc-900/80 border border-white/5 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-white truncate">
+                          {n.title}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 leading-snug">
+                          {n.body}
+                        </p>
+                      </div>
+                      <span className="text-[9.5px] font-mono text-zinc-500 shrink-0">
+                        {n.timestamp}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Row 4: ZRAM Purge Button */}

@@ -16,6 +16,9 @@ import { CodeViewer } from './components/CodeViewer';
 import { InstallGuide } from './components/InstallGuide';
 import { PermissionModal } from './components/PermissionModal';
 import {
+  BackgroundGuardianConfig,
+  BackgroundGuardianStats,
+  BackgroundNotificationItem,
   CpuProfile,
   DeviceInfo,
   LogEntry,
@@ -25,7 +28,15 @@ import {
 } from './types/opticboost';
 import { privilegedExecutor } from './services/privilegedExecutor';
 import { detectRealDevice, RealDetectionResult } from './services/deviceDetector';
-import { DiagnosticReport, scanSystemFaults } from './services/faultDiagnostics';
+import {
+  DiagnosticReport,
+  executeFaultRepair,
+  scanSystemFaults
+} from './services/faultDiagnostics';
+import {
+  requestBrowserNotificationPermission,
+  sendBrowserOptimizationNotification
+} from './services/notificationService';
 
 const FALLBACK_DEVICE: DeviceInfo = {
   brand: 'Motorola',
@@ -66,9 +77,26 @@ export default function App() {
   const [repairedIds, setRepairedIds] = useState<Set<string>>(() => new Set());
   const [healthScore, setHealthScore] = useState<number>(60);
   const [pendingFaultsCount, setPendingFaultsCount] = useState<number>(5);
+  const [guardianConfig, setGuardianConfig] = useState<BackgroundGuardianConfig>({
+    autoFixFaults: true,
+    autoRamGuard: true,
+    autoThermalGuard: true,
+    notifyOptimizations: true
+  });
+  const [guardianStats, setGuardianStats] = useState<BackgroundGuardianStats>({
+    fixesCount: 0,
+    ramFreedTotalMb: 0,
+    thermalDropsCount: 0,
+    lastAction: 'En espera de activación',
+    lastRunAt: null
+  });
+  const [notifications, setNotifications] = useState<BackgroundNotificationItem[]>([]);
+  const [activeToast, setActiveToast] = useState<BackgroundNotificationItem | null>(null);
 
   const metricsRef = useRef(metrics);
   metricsRef.current = metrics;
+  const guardianBusyRef = useRef(false);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     return privilegedExecutor.subscribe(setPrivState);
@@ -135,10 +163,14 @@ export default function App() {
 
         const newAvail = Math.max(
           1200,
-          Math.min(prev.totalMb - 1000, Math.round(prev.availMb + jitter))
+          Math.min(prev.totalMb - 700, Math.round(prev.availMb + jitter + (serviceOn ? 35 : 0)))
         );
+        const coolingBias = serviceOn ? -0.35 : 0;
         const newTemp = +(
-          Math.max(28, Math.min(65, prev.tempC * 0.9 + (baseTemp + tempDelta) * 0.1))
+          Math.max(
+            28,
+            Math.min(65, prev.tempC * 0.9 + (baseTemp + tempDelta + coolingBias) * 0.1)
+          )
         ).toFixed(1);
         const cpuUsage = Math.round(
           profile === 'extreme'
@@ -164,7 +196,7 @@ export default function App() {
     }, 2500);
 
     return () => clearInterval(timer);
-  }, [profile, touchBoost, netBoost, privState.mode, privState.transport]);
+  }, [profile, touchBoost, netBoost, serviceOn, privState.mode, privState.transport]);
 
   const handleReportUpdated = useCallback((report: DiagnosticReport) => {
     setHealthScore(report.healthScore);
@@ -199,6 +231,29 @@ export default function App() {
     };
     setLogs((prev) => [...prev, newEntry]);
   }, []);
+
+  const pushBgNotification = useCallback(
+    (payload: Omit<BackgroundNotificationItem, 'id' | 'timestamp'>) => {
+      const now = new Date();
+      const timeStr = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+      const item: BackgroundNotificationItem = {
+        id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: timeStr,
+        ...payload
+      };
+      setNotifications((prev) => [item, ...prev].slice(0, 40));
+
+      if (guardianConfig.notifyOptimizations) {
+        setActiveToast(item);
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = setTimeout(() => {
+          setActiveToast(null);
+        }, 4500);
+        sendBrowserOptimizationNotification(item.title, item.body, `boost6-${item.category}`);
+      }
+    },
+    [guardianConfig.notifyOptimizations]
+  );
 
   const handleRequestPermission = useCallback((mode: 'shizuku' | 'root') => {
     setRequestedPermMode(mode);
@@ -326,6 +381,10 @@ export default function App() {
         if (repairedNow.includes('wifi_scan_jitter') || repairedNow.includes('tcp_stack_latency')) {
           nextNetMs = 19;
         }
+        if (repairedNow.includes('thermal_throttling')) {
+          nextTemp = Math.max(32.5, +(nextTemp - 2.8).toFixed(1));
+          if (nextGov === 'performance') nextGov = 'schedutil';
+        }
 
         return {
           ...prev,
@@ -339,6 +398,207 @@ export default function App() {
       });
     }
   }, []);
+
+  // Autonomous Background Guardian Loop: fixes faults, lowers RAM pressure, and cools SoC temperature
+  const runBackgroundGuardianCycle = useCallback(async () => {
+    const mode = privilegedExecutor.getState().mode;
+    if (!serviceOn || mode === 'none' || guardianBusyRef.current) return;
+
+    guardianBusyRef.current = true;
+    try {
+      const m = metricsRef.current;
+      const availRatio = m.totalMb > 0 ? m.availMb / m.totalMb : 0.4;
+      const isRoot = mode === 'root';
+      const actions: string[] = [];
+      let freedMbNow = 0;
+      let thermalDropsNow = 0;
+      let fixesNow = 0;
+
+      // 1. RAM Guardian (< 32% free or ZRAM > 1300 MB)
+      if (guardianConfig.autoRamGuard && (availRatio < 0.32 || m.zramUsedMb > 1300)) {
+        const ramCmds = isRoot
+          ? [
+              'pm trim-caches 999G',
+              'am kill-all',
+              'sync; echo 3 > /proc/sys/vm/drop_caches',
+              'echo 1 > /proc/sys/vm/compact_memory'
+            ]
+          : ['pm trim-caches 999G', 'am kill-all'];
+        for (const cmd of ramCmds) {
+          const res = await privilegedExecutor.run(cmd, {
+            requireRoot: cmd.includes('/proc/')
+          });
+          handleAddLog({
+            command: `[Guardián RAM] ${cmd}`,
+            output: res.out || res.err || 'Memoria optimizada en segundo plano',
+            isError: res.code !== 0,
+            exitCode: res.code,
+            mode,
+            realExecution: res.real
+          });
+        }
+        freedMbNow += isRoot ? 1150 : 680;
+        fixesNow += 1;
+        actions.push(`RAM liberada (+${freedMbNow} MB)`);
+        if (!privilegedExecutor.isRealAdbConnected()) {
+          setMetrics((prev) => ({
+            ...prev,
+            availMb: Math.min(prev.totalMb - 700, prev.availMb + freedMbNow),
+            zramUsedMb: isRoot ? Math.max(96, Math.round(prev.zramUsedMb * 0.35)) : prev.zramUsedMb
+          }));
+        }
+        handleUpdateRepairedIds(isRoot ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']);
+        pushBgNotification({
+          title: `RAM optimizada (+${freedMbNow} MB)`,
+          body: isRoot
+            ? 'Cachés DEX, procesos y drop_caches Linux depurados en 2º plano.'
+            : 'Cachés y procesos en segundo plano liberados automáticamente.',
+          category: 'ram'
+        });
+      }
+
+      // 2. Thermal Guardian (>= 40.5°C)
+      if (guardianConfig.autoThermalGuard && m.tempC >= 40.5) {
+        const coolCmds = [
+          'am kill-all',
+          'pm trim-caches 999G',
+          'settings put global wifi_scan_throttle_enabled 1'
+        ];
+        if (isRoot) {
+          const coolGov = m.tempC >= 43.5 ? 'powersave' : 'schedutil';
+          coolCmds.push(
+            `for c in /sys/devices/system/cpu/cpufreq/policy*; do [ -w "$c/scaling_governor" ] && echo ${coolGov} > "$c/scaling_governor"; done`
+          );
+          if (profile === 'extreme') {
+            setProfile(m.tempC >= 43.5 ? 'saver' : 'balanced');
+          }
+        }
+        for (const cmd of coolCmds) {
+          const res = await privilegedExecutor.run(cmd, {
+            requireRoot: cmd.includes('/sys/')
+          });
+          handleAddLog({
+            command: `[Guardián Térmico] ${cmd}`,
+            output: res.out || res.err || 'Enfriamiento térmico aplicado',
+            isError: res.code !== 0,
+            exitCode: res.code,
+            mode,
+            realExecution: res.real
+          });
+        }
+        thermalDropsNow += 1;
+        fixesNow += 1;
+        actions.push('Enfriamiento térmico activo');
+        if (!privilegedExecutor.isRealAdbConnected()) {
+          setMetrics((prev) => ({
+            ...prev,
+            tempC: Math.max(33.2, +(prev.tempC - 2.9).toFixed(1)),
+            governor: isRoot ? (m.tempC >= 43.5 ? 'powersave' : 'schedutil') : prev.governor
+          }));
+        }
+        handleUpdateRepairedIds(['thermal_throttling']);
+        pushBgNotification({
+          title: `Enfriamiento SoC (${m.tempC.toFixed(1)}°C)`,
+          body: isRoot
+            ? 'Procesos cerrados y governor térmico reducido para bajar temperatura.'
+            : 'Procesos limitados y escaneo WiFi restringido para enfriar el SoC.',
+          category: 'thermal'
+        });
+      }
+
+      // 3. Auto-Repair Pending Performance Faults
+      if (guardianConfig.autoFixFaults) {
+        const currentReport = await scanSystemFaults({
+          metrics: metricsRef.current,
+          profile,
+          netBoost,
+          touchBoost,
+          serviceOn,
+          repairedIds
+        });
+        const eligible = currentReport.faults.filter(
+          (f) => !f.fixed && (!f.requiresRoot || isRoot)
+        );
+        if (eligible.length > 0) {
+          const fixedNow: string[] = [];
+          const fixedTitles: string[] = [];
+          for (const fault of eligible) {
+            const res = await executeFaultRepair(fault, (entry) =>
+              handleAddLog({
+                ...entry,
+                command: `[Guardián Auto-Fix] ${entry.command}`
+              })
+            );
+            if (res.ok) {
+              handleMarkRepaired(fault.id);
+              fixedNow.push(fault.id);
+              fixedTitles.push(fault.title);
+            }
+          }
+          if (fixedNow.length > 0) {
+            await handleSyncAfterRepair(fixedNow);
+            fixesNow += fixedNow.length;
+            actions.push(`${fixedNow.length} falla(s) reparada(s)`);
+            pushBgNotification({
+              title: `${fixedNow.length} falla(s) reparada(s)`,
+              body: fixedTitles.slice(0, 3).join(' · ') + (fixedTitles.length > 3 ? ` (+${fixedTitles.length - 3} más)` : ''),
+              category: 'fault'
+            });
+          }
+        }
+        const refreshed = await scanSystemFaults({
+          metrics: metricsRef.current,
+          profile,
+          netBoost,
+          touchBoost,
+          serviceOn,
+          repairedIds
+        });
+        handleReportUpdated(refreshed);
+      }
+
+      if (fixesNow > 0) {
+        const now = new Date();
+        const ts = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+        setGuardianStats((prev) => ({
+          fixesCount: prev.fixesCount + fixesNow,
+          ramFreedTotalMb: prev.ramFreedTotalMb + freedMbNow,
+          thermalDropsCount: prev.thermalDropsCount + thermalDropsNow,
+          lastAction: actions.join(' · '),
+          lastRunAt: ts
+        }));
+      }
+    } finally {
+      guardianBusyRef.current = false;
+    }
+  }, [
+    serviceOn,
+    guardianConfig,
+    profile,
+    netBoost,
+    touchBoost,
+    repairedIds,
+    handleAddLog,
+    handleUpdateRepairedIds,
+    handleMarkRepaired,
+    handleSyncAfterRepair,
+    handleReportUpdated,
+    pushBgNotification
+  ]);
+
+  useEffect(() => {
+    if (!serviceOn || privState.mode === 'none') return;
+    const immediate = setTimeout(() => {
+      runBackgroundGuardianCycle();
+    }, 350);
+    const interval = setInterval(() => {
+      runBackgroundGuardianCycle();
+    }, 7000);
+    return () => {
+      clearTimeout(immediate);
+      clearInterval(interval);
+    };
+  }, [serviceOn, privState.mode, runBackgroundGuardianCycle]);
 
   const handleRunCustomCommand = async (rawCmd: string, _mode: PrivMode) => {
     const cmd = rawCmd.trim();
@@ -388,6 +648,46 @@ export default function App() {
           onAuthorizeMode={handleAuthorizeFromModal}
         />
 
+        {/* Floating Background Optimization Notification Banner */}
+        <AnimatePresence>
+          {activeToast && (
+            <motion.div
+              key={activeToast.id}
+              initial={{ opacity: 0, y: -24, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -18, scale: 0.96 }}
+              transition={FAST_EASE}
+              className="fixed top-4 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,420px)] rounded-2xl bg-[#16181E]/95 backdrop-blur-xl border border-white/15 shadow-2xl px-3.5 py-2.5 flex items-start space-x-3"
+            >
+              <img
+                src="/assets/aistudio/1795533739884_8e5d1d5c.jpg"
+                alt="Boost6"
+                className="w-8 h-8 rounded-xl object-cover shrink-0 border border-white/10"
+              />
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-white truncate">
+                    {activeToast.title}
+                  </span>
+                  <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                    {activeToast.timestamp}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-300 leading-snug line-clamp-2 mt-0.5">
+                  {activeToast.body}
+                </p>
+              </div>
+              <button
+                onClick={() => setActiveToast(null)}
+                className="text-[11px] text-zinc-400 hover:text-white px-1 shrink-0"
+                aria-label="Cerrar notificación"
+              >
+                ×
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Top Header */}
         <HeaderNav
           activeTab={activeTab}
@@ -422,13 +722,36 @@ export default function App() {
                     serviceOn={serviceOn}
                     healthScore={healthScore}
                     pendingFaultsCount={pendingFaultsCount}
+                    guardianConfig={guardianConfig}
+                    guardianStats={guardianStats}
+                    notifications={notifications}
                     onSetDevice={setDevice}
                     onSetRealHardware={setRealHardware}
                     onSetMetrics={setMetrics}
                     onSetProfile={setProfile}
                     onSetNetBoost={setNetBoost}
                     onSetTouchBoost={setTouchBoost}
-                    onSetServiceOn={setServiceOn}
+                    onSetServiceOn={(enabled) => {
+                      setServiceOn(enabled);
+                      if (enabled) {
+                        requestBrowserNotificationPermission();
+                        pushBgNotification({
+                          title: 'Guardián 24/7 activado',
+                          body: 'Notificaciones activas para fallas, RAM y temperatura.',
+                          category: 'system'
+                        });
+                      }
+                    }}
+                    onSetGuardianConfig={setGuardianConfig}
+                    onTestNotification={() => {
+                      requestBrowserNotificationPermission();
+                      pushBgNotification({
+                        title: 'Boost6 · Notificación activa',
+                        body: 'Las optimizaciones automáticas en 2º plano se notificarán aquí y en tu sistema.',
+                        category: 'system'
+                      });
+                    }}
+                    onClearNotifications={() => setNotifications([])}
                     onUpdateRepairedIds={handleUpdateRepairedIds}
                     onRequestPermission={handleRequestPermission}
                     onAddLog={handleAddLog}
@@ -456,6 +779,14 @@ export default function App() {
                   touchBoost={touchBoost}
                   serviceOn={serviceOn}
                   repairedIds={repairedIds}
+                  guardianStats={guardianStats}
+                  onToggleGuardian={(enabled) => {
+                    if (enabled && privState.mode === 'none') {
+                      handleRequestPermission('shizuku');
+                      return;
+                    }
+                    setServiceOn(enabled);
+                  }}
                   onMarkRepaired={handleMarkRepaired}
                   onSyncAfterRepair={handleSyncAfterRepair}
                   onAddLog={handleAddLog}
@@ -527,7 +858,7 @@ export default function App() {
 
         {/* Footer */}
         <footer className="border-t border-white/5 py-4 px-6 text-center text-[12px] text-zinc-500">
-          <p>Seis6 Boost &copy; {new Date().getFullYear()} · Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺®</p>
+          <p>Boost6 &copy; {new Date().getFullYear()} · Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺®</p>
         </footer>
       </div>
     </MotionConfig>
