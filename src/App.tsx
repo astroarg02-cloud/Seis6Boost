@@ -1633,6 +1633,7 @@ export default function App() {
                     onOpenDiagnostics={() => setActiveTab('diagnostics')}
                     targetAppsCount={targetApps.filter((a) => a.enabled).length}
                     onOpenApps={() => setActiveTab('apps')}
+                    onOpenVoiceAssistant={() => setVoiceOpen(true)}
                     isExpanded={!isPhoneFrame}
                   />
                 </CupertinoPhoneFrame>

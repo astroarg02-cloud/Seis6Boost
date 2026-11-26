@@ -20,7 +20,8 @@ import {
   Bell,
   BellOff,
   Trash2,
-  AppWindow
+  AppWindow,
+  Mic
 } from 'lucide-react';
 import {
   BackgroundGuardianConfig,
@@ -76,6 +77,7 @@ interface CupertinoDashboardProps {
   onOpenDiagnostics?: () => void;
   targetAppsCount?: number;
   onOpenApps?: () => void;
+  onOpenVoiceAssistant?: () => void;
   isExpanded?: boolean;
 }
 
@@ -233,6 +235,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
   onOpenDiagnostics,
   targetAppsCount = 0,
   onOpenApps,
+  onOpenVoiceAssistant,
   isExpanded = false
 }) => {
   const [isDetecting, setIsDetecting] = useState(false);
@@ -1134,6 +1137,40 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
                     : 'Ver reporte de diagnóstico'}
                 </span>
                 <ArrowRight className="w-3.5 h-3.5" />
+              </motion.button>
+            </MotionCard>
+          )}
+
+          {/* Quick Card: Voice AI Assistant */}
+          {onOpenVoiceAssistant && (
+            <MotionCard index={3} className="p-4 rounded-2xl bg-gradient-to-br from-indigo-600/15 via-[#121318] to-blue-600/10 border border-indigo-500/30">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl border bg-indigo-500/20 border-indigo-500/35 text-indigo-300">
+                    <Mic className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <span className="text-[14px] font-semibold text-white block leading-tight">
+                      Asistente Voz IA
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      Agrega apps y ejecuta funciones por voz dentro y fuera
+                    </span>
+                  </div>
+                </div>
+                <span className="text-[11px] font-mono font-semibold text-emerald-400 shrink-0">
+                  Voz Activa
+                </span>
+              </div>
+
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                transition={SNAPPY_SPRING}
+                onClick={onOpenVoiceAssistant}
+                className="mt-3 w-full py-2.5 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-[12.5px] font-semibold text-white flex items-center justify-center gap-1.5 transition-colors shadow-lg shadow-indigo-600/20 cursor-pointer transform-gpu"
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>Hablar con Boost6 IA</span>
               </motion.button>
             </MotionCard>
           )}
