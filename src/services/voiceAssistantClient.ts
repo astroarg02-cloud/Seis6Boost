@@ -25,6 +25,18 @@ export function buildSafeExternalUrl(actionType: string, target: string): string
     return `https://www.google.com/search?q=${encodeURIComponent(cleanTarget)}`;
   }
 
+  if (actionType === 'play_media') {
+    return `https://www.youtube.com/results?search_query=${encodeURIComponent(cleanTarget)}`;
+  }
+
+  if (actionType === 'open_maps') {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanTarget)}`;
+  }
+
+  if (actionType === 'whatsapp_message') {
+    return `https://wa.me/?text=${encodeURIComponent(cleanTarget)}`;
+  }
+
   if (actionType === 'open_url') {
     const withScheme =
       cleanTarget.startsWith('http://') || cleanTarget.startsWith('https://')
@@ -51,6 +63,7 @@ export async function blobToBase64(blob: Blob): Promise<string> {
 
 export async function requestAssistantTurn(payload: {
   userText?: string;
+  alternatives?: string[];
   audioBase64?: string;
   audioMimeType?: string;
   contents: unknown[];
@@ -75,6 +88,7 @@ export async function requestAssistantTurn(payload: {
     transcript: data.transcript ?? payload.userText ?? '',
     replyText: data.replyText ?? '',
     functionCalls: Array.isArray(data.functionCalls) ? data.functionCalls : [],
+    groundingLinks: Array.isArray(data.groundingLinks) ? data.groundingLinks : [],
     modelContent: data.modelContent ?? null,
     contents: Array.isArray(data.contents) ? data.contents : []
   };
@@ -106,6 +120,25 @@ export async function requestAssistantSpeech(
   };
 }
 
+function detectSpeechLocale(text: string): string {
+  if (/[\u3040-\u30ff]/.test(text)) return 'ja-JP';
+  if (/[\uac00-\ud7af]/.test(text)) return 'ko-KR';
+  if (/[\u4e00-\u9fff]/.test(text)) return 'zh-CN';
+  if (/[\u0600-\u06ff]/.test(text)) return 'ar-SA';
+  if (/[\u0400-\u04ff]/.test(text)) return 'ru-RU';
+  if (/[\u0900-\u097f]/.test(text)) return 'hi-IN';
+
+  const lower = ` ${text.toLowerCase()} `;
+  if (/[ãõç]|\b(você|não|olá|obrigado|aplicativo)\b/.test(lower)) return 'pt-BR';
+  if (/\b(bonjour|merci|salut|avec|pour|ouvrir|application)\b/.test(lower)) return 'fr-FR';
+  if (/\b(hallo|danke|bitte|öffnen|einstellungen)\b/.test(lower)) return 'de-DE';
+  if (/\b(ciao|grazie|apri|impostazioni)\b/.test(lower)) return 'it-IT';
+  if (/\b(the|and|your|open|done|enabled|ready|battery|system|please|hello)\b/.test(lower) && !/[áéíóúñ¿¡]/.test(lower)) {
+    return 'en-US';
+  }
+  return typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'es-ES';
+}
+
 export function speakWithBrowserFallback(text: string): Promise<void> {
   return new Promise((resolve) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
@@ -115,8 +148,8 @@ export function speakWithBrowserFallback(text: string): Promise<void> {
     try {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = 'es-ES';
-      utterance.rate = 1.05;
+      utterance.lang = detectSpeechLocale(text);
+      utterance.rate = 1.04;
       utterance.onend = () => resolve();
       utterance.onerror = () => resolve();
       window.speechSynthesis.speak(utterance);

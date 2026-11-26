@@ -1470,6 +1470,202 @@ export default function App() {
           };
         }
 
+        case 'device_and_productivity_action': {
+          const action = typeof args.action === 'string' ? args.action : '';
+          const content = typeof args.content === 'string' ? args.content : '';
+          const title = typeof args.title === 'string' ? args.title : 'Boost6';
+          const target = typeof args.target === 'string' ? args.target.trim() : '';
+
+          if (action === 'copy_to_clipboard') {
+            if (!content.trim()) {
+              return { response: { ok: false, error: 'Texto vacío para copiar.' } };
+            }
+            try {
+              if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                await navigator.clipboard.writeText(content);
+              }
+              return {
+                response: { ok: true, copiedChars: content.length },
+                badges: [makeBadge('Copiado al portapapeles', 'in-app')]
+              };
+            } catch {
+              return {
+                response: { ok: false, error: 'El navegador bloqueó el acceso al portapapeles.' },
+                badges: [makeBadge('Error de portapapeles', 'in-app', 'warning')]
+              };
+            }
+          }
+
+          if (action === 'share_text') {
+            if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+              try {
+                await navigator.share({ title, text: content });
+                return {
+                  response: { ok: true, shared: true },
+                  badges: [makeBadge('Contenido compartido', 'external')]
+                };
+              } catch {
+                // fallback to clipboard
+              }
+            }
+            if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && content) {
+              await navigator.clipboard.writeText(content).catch(() => {});
+            }
+            return {
+              response: { ok: true, copiedAsFallback: true },
+              badges: [makeBadge('Listo para compartir (copiado)', 'in-app')]
+            };
+          }
+
+          if (action === 'set_timer') {
+            const rawSec = typeof args.seconds === 'number' ? args.seconds : Number(args.seconds);
+            const seconds = Number.isFinite(rawSec) && rawSec > 0 ? Math.min(86400, Math.round(rawSec)) : 60;
+            const timerLabel = title || `Temporizador (${seconds}s)`;
+
+            if (privilegedExecutor.isAuthorized()) {
+              const cmd = `am start -a android.intent.action.SET_TIMER --ei android.intent.extra.alarm.LENGTH ${seconds} --es android.intent.extra.alarm.MESSAGE "${timerLabel.replace(/"/g, '')}"`;
+              const r = await privilegedExecutor.run(cmd);
+              handleAddLog({
+                command: `[Voz IA · Timer] ${cmd}`,
+                output: r.out || 'Temporizador configurado en Android',
+                exitCode: r.code,
+                mode: currentMode,
+                realExecution: r.real
+              });
+            }
+
+            setTimeout(() => {
+              pushBgNotification({
+                title: `Tiempo terminado: ${timerLabel}`,
+                body: `Tu temporizador de ${seconds} segundos ha finalizado.`,
+                category: 'system'
+              });
+            }, seconds * 1000);
+
+            return {
+              response: { ok: true, seconds, label: timerLabel },
+              badges: [makeBadge(`Timer ${seconds}s iniciado`, 'device')]
+            };
+          }
+
+          if (action === 'set_alarm') {
+            const hour = typeof args.hour === 'number' ? Math.max(0, Math.min(23, Math.round(args.hour))) : 8;
+            const minutes = typeof args.minutes === 'number' ? Math.max(0, Math.min(59, Math.round(args.minutes))) : 0;
+            const alarmLabel = title || 'Alarma Boost6';
+            if (privilegedExecutor.isAuthorized()) {
+              const cmd = `am start -a android.intent.action.SET_ALARM --ei android.intent.extra.alarm.HOUR ${hour} --ei android.intent.extra.alarm.MINUTES ${minutes} --es android.intent.extra.alarm.MESSAGE "${alarmLabel.replace(/"/g, '')}"`;
+              const r = await privilegedExecutor.run(cmd);
+              handleAddLog({
+                command: `[Voz IA · Alarma] ${cmd}`,
+                output: r.out || `Alarma ${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+                exitCode: r.code,
+                mode: currentMode,
+                realExecution: r.real
+              });
+            }
+            pushBgNotification({
+              title: `Alarma ${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`,
+              body: alarmLabel,
+              category: 'system'
+            });
+            return {
+              response: { ok: true, hour, minutes, label: alarmLabel },
+              badges: [makeBadge(`Alarma ${String(hour).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`, 'device')]
+            };
+          }
+
+          if (action === 'adjust_volume') {
+            const dir = typeof args.direction === 'string' ? args.direction : 'up';
+            const keyCode = dir === 'down' ? 25 : dir === 'mute' ? 164 : 24;
+            if (privilegedExecutor.isAuthorized()) {
+              const cmd = `input keyevent ${keyCode}`;
+              const r = await privilegedExecutor.run(cmd);
+              handleAddLog({
+                command: `[Voz IA · Volumen] ${cmd}`,
+                output: r.out || `Volumen (${dir})`,
+                exitCode: r.code,
+                mode: currentMode,
+                realExecution: r.real
+              });
+            }
+            return {
+              response: { ok: true, direction: dir },
+              badges: [makeBadge(`Volumen: ${dir}`, 'device')]
+            };
+          }
+
+          if (action === 'open_settings') {
+            const actionMap: Record<string, string> = {
+              wifi: 'android.settings.WIFI_SETTINGS',
+              bluetooth: 'android.settings.BLUETOOTH_SETTINGS',
+              display: 'android.settings.DISPLAY_SETTINGS',
+              battery: 'android.settings.BATTERY_SAVER_SETTINGS',
+              sound: 'android.settings.SOUND_SETTINGS',
+              location: 'android.settings.LOCATION_SOURCE_SETTINGS',
+              apps: 'android.settings.APPLICATION_SETTINGS',
+              dev: 'android.settings.APPLICATION_DEVELOPMENT_SETTINGS',
+              main: 'android.settings.SETTINGS'
+            };
+            const settingsIntent = actionMap[target.toLowerCase()] || 'android.settings.SETTINGS';
+            if (privilegedExecutor.isAuthorized()) {
+              const cmd = `am start -a ${settingsIntent}`;
+              const r = await privilegedExecutor.run(cmd);
+              handleAddLog({
+                command: `[Voz IA · Ajustes] ${cmd}`,
+                output: r.out || settingsIntent,
+                exitCode: r.code,
+                mode: currentMode,
+                realExecution: r.real
+              });
+            }
+            return {
+              response: { ok: true, settingsIntent, executedViaShell: privilegedExecutor.isAuthorized() },
+              badges: [makeBadge(`Ajustes: ${target || 'sistema'}`, 'device')]
+            };
+          }
+
+          if (action === 'toggle_flashlight') {
+            const enabled = args.enabled !== false;
+            if (privilegedExecutor.isAuthorized()) {
+              const val = enabled ? '1' : '0';
+              const cmd = `cmd statusbar ${enabled ? 'expand-notifications' : 'collapse'} 2>/dev/null; for f in /sys/class/leds/*torch*/brightness /sys/class/leds/flashlight/brightness; do [ -w "$f" ] && echo ${val} > "$f"; done; true`;
+              await privilegedExecutor.run(cmd, { requireRoot: currentMode === 'root' });
+            }
+            return {
+              response: { ok: true, flashlight: enabled },
+              badges: [makeBadge(enabled ? 'Linterna ON' : 'Linterna OFF', 'device')]
+            };
+          }
+
+          if (action === 'dial_number') {
+            const digits = target.replace(/[^0-9+*#]/g, '');
+            if (!digits) {
+              return { response: { ok: false, error: 'Número telefónico inválido.' } };
+            }
+            if (privilegedExecutor.isAuthorized()) {
+              await privilegedExecutor.run(`am start -a android.intent.action.DIAL -d "tel:${digits}"`);
+            }
+            return {
+              response: { ok: true, number: digits },
+              badges: [makeBadge(`Marcar: ${digits}`, 'device')]
+            };
+          }
+
+          if (action === 'compose_email') {
+            const email = target.replace(/[^a-zA-Z0-9._%+-@]/g, '');
+            const mailUrl = `mailto:${email}?subject=${encodeURIComponent(title)}&body=${encodeURIComponent(content)}`;
+            if (privilegedExecutor.isAuthorized()) {
+              await privilegedExecutor.run(`am start -a android.intent.action.SENDTO -d "${mailUrl}"`);
+            }
+            return {
+              response: { ok: true, to: email },
+              badges: [makeBadge(`Correo a ${email || 'destinatario'}`, 'external')]
+            };
+          }
+
+          return { response: { ok: false, error: `Acción no soportada: ${action}` } };
+        }
+
         default:
           return { response: { ok: false, error: `Función desconocida: ${call.name}` } };
       }

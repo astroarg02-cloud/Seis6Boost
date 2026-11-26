@@ -72,7 +72,7 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'add_background_app',
     description:
-      'Agrega una o varias aplicaciones o juegos Android a la lista de Apps Optimizadas en 2º Plano de Boost6 y opcionalmente las optimiza al instante. Úsalo siempre que el usuario pida agregar, añadir, meter o optimizar una app o juego por voz (ej: Free Fire, Call of Duty, PUBG, Roblox, WhatsApp, TikTok, YouTube, etc. o cualquier paquete).',
+      'Agrega una o varias aplicaciones o juegos Android a la lista de Apps Optimizadas en 2º Plano de Boost6 y opcionalmente las optimiza al instante. Úsalo siempre que el usuario pida agregar, añadir, meter o optimizar una app o juego en cualquier idioma o pronunciación fonética (ej: "fri fayer" -> Free Fire, "guatsap" -> WhatsApp, "yutu" -> YouTube, Call of Duty, PUBG, Roblox, TikTok, etc.).',
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -308,17 +308,17 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
   {
     name: 'open_external_action',
     description:
-      'Ejecuta acciones fuera de Boost6 en el navegador o teléfono: abrir un sitio web o servicio externo (YouTube, Spotify, WhatsApp Web, Google, etc.), hacer una búsqueda en la web o lanzar una aplicación externa por Android Intent.',
+      'Ejecuta acciones fuera de Boost6 en el navegador o teléfono: abrir cualquier sitio web ("open_url"), buscar en Google ("search_web"), lanzar cualquier app instalada ("launch_android_app"), reproducir/buscar música o videos en YouTube/Spotify ("play_media"), abrir direcciones o mapas ("open_maps"), o preparar un mensaje de WhatsApp ("whatsapp_message").',
     parameters: {
       type: Type.OBJECT,
       properties: {
         actionType: {
           type: Type.STRING,
-          description: '"open_url", "search_web", o "launch_android_app".'
+          description: '"open_url", "search_web", "launch_android_app", "play_media", "open_maps", o "whatsapp_message".'
         },
         target: {
           type: Type.STRING,
-          description: 'URL https:// completa, consulta de búsqueda, o nombre/paquete de app Android.'
+          description: 'URL https:// completa, consulta de búsqueda/música/lugar, texto de mensaje, o nombre/paquete de app Android.'
         },
         label: {
           type: Type.STRING,
@@ -327,24 +327,72 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
       },
       required: ['actionType', 'target', 'label']
     }
+  },
+  {
+    name: 'device_and_productivity_action',
+    description:
+      'Ejecuta acciones universales del dispositivo y productividad fuera o dentro de la app: copiar texto/código/traducción al portapapeles ("copy_to_clipboard"), compartir contenido a otras apps ("share_text"), iniciar un temporizador ("set_timer"), configurar una alarma ("set_alarm"), encender o apagar la linterna/flash ("toggle_flashlight"), ajustar volumen ("adjust_volume"), abrir ajustes del sistema ("open_settings"), abrir marcador telefónico ("dial_number"), o redactar un correo ("compose_email").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description:
+            '"copy_to_clipboard", "share_text", "set_timer", "set_alarm", "toggle_flashlight", "adjust_volume", "open_settings", "dial_number", o "compose_email".'
+        },
+        content: {
+          type: Type.STRING,
+          description: 'Texto a copiar, compartir o cuerpo del correo.'
+        },
+        title: {
+          type: Type.STRING,
+          description: 'Título o asunto opcional.'
+        },
+        seconds: {
+          type: Type.NUMBER,
+          description: 'Duración en segundos para set_timer.'
+        },
+        hour: {
+          type: Type.NUMBER,
+          description: 'Hora (0-23) para set_alarm.'
+        },
+        minutes: {
+          type: Type.NUMBER,
+          description: 'Minutos (0-59) para set_alarm.'
+        },
+        enabled: {
+          type: Type.BOOLEAN,
+          description: 'true/false para toggle_flashlight.'
+        },
+        direction: {
+          type: Type.STRING,
+          description: '"up", "down", "mute", o "max" para adjust_volume.'
+        },
+        target: {
+          type: Type.STRING,
+          description:
+            'Destino para open_settings ("wifi", "bluetooth", "display", "battery", "sound", "location", "apps", "dev", "main"), número telefónico para dial_number, o email para compose_email.'
+        }
+      },
+      required: ['action']
+    }
   }
 ];
 
 function buildSystemInstruction(context: Record<string, unknown> | undefined): string {
   const safeContext = context ? JSON.stringify(context) : '{}';
   return [
-    'Eres Boost6 Voice AI, el asistente inteligente por voz de Boost6 (Optimizador by Seis6 Team).',
-    'Tu objetivo es entender CUALQUIER comando de voz del usuario (en español o inglés, incluso con lenguaje coloquial) y ejecutar de inmediato las funciones solicitadas tanto DENTRO de Boost6 como FUERA de la app (en el sistema Android vía ADB/Shizuku/Root o acciones externas web).',
+    'You are Boost6 Voice AI, a universal, multilingual voice assistant built into Boost6 (Optimizer by Seis6 Team).',
+    'Core capabilities & comprehension rules:',
+    '1. ANY LANGUAGE & ANY PRONUNCIATION: Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, Tagalog, etc.), any regional accent, slang, code-switching (e.g., Spanglish), or phonetic/misheard speech-to-text transcripts (for example: "fri fayer" / "free faya" = Free Fire, "guatsap" / "wasap" = WhatsApp, "yutu" / "yutub" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "feisbuk" = Facebook, "tiktoc" = TikTok, "meincraft" = Minecraft, "roblocks" = Roblox, "optimaisa" / "otimiza" = optimize). Always infer the user\'s true intent even if speech-to-text transcribed words phonetically or with errors.',
+    '2. REPLY IN THE USER\'S LANGUAGE: Always respond in the exact same language (and natural tone) the user used in their latest message, unless they explicitly ask you to translate or reply in another language. Keep spoken replies concise, clear, natural (2-3 sentences max, no heavy markdown or long code blocks unless asked to copy/show text).',
+    '3. DO ANYTHING THE USER ASKS (IN-APP & OUT-OF-APP):',
+    '   - App optimization & device boosting: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
+    '   - System & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
+    '   - General tasks & real-time knowledge: answer any question, use Google Search grounding for live facts/weather/news/sports, translate between any languages, solve math, write texts/messages/emails/code (and optionally copy or share them with `device_and_productivity_action` if useful).',
+    '4. MULTI-STEP EXECUTION: If the user asks for multiple actions in one phrase, invoke ALL corresponding tool calls together.',
     '',
-    'Reglas de comportamiento:',
-    '1. Cuando el usuario pida agregar o optimizar una app o juego (ej. "agrega Free Fire", "pon Call of Duty y WhatsApp en segundo plano", "optimiza TikTok en modo eco"), llama a `add_background_app` inmediatamente (puedes incluir múltiples apps en una sola llamada). Por defecto usa mode="boost" para juegos/streaming y mode="eco" si pide ahorrar batería/RAM/temperatura.',
-    '2. Si el usuario pide varias acciones en una sola frase (ej. "pon perfil extremo, limpia la RAM y agrega Roblox"), ejecuta TODAS las herramientas necesarias en paralelo o secuencia.',
-    '3. Si el usuario pide algo fuera de la app (ej. "sube el brillo", "abre YouTube", "pon 120Hz", "abre ajustes de WiFi", "busca en Google...", "ejecuta dumpsys battery", "activa no molestar", "abre WhatsApp"), usa `execute_device_shell_command` y/o `open_external_action` según corresponda.',
-    '4. Si una acción requiere permisos (Shizuku o Root) y el estado actual indica `privMode: "none"`, primero intenta informar o invocar `authorize_privilege_or_usb` si el usuario pidió autorizar, o informa claramente tras el resultado de la herramienta.',
-    '5. Responde SIEMPRE en español natural, directo, conciso y pensado para ser leído en voz alta (máximo 2-3 oraciones claras, sin markdown pesado, sin asteriscos ni bloques de código largos al hablar).',
-    '6. Si el usuario hace una pregunta general (fuera de comandos de sistema), respóndele con claridad y utilidad en tono cercano.',
-    '',
-    `Estado actual en tiempo real de Boost6 y del dispositivo: ${safeContext}`
+    `Real-time Boost6 & device context: ${safeContext}`
   ].join('\n');
 }
 
@@ -370,6 +418,7 @@ async function createServer() {
     try {
       const body = (req.body ?? {}) as {
         userText?: unknown;
+        alternatives?: unknown;
         audioBase64?: unknown;
         audioMimeType?: unknown;
         contents?: unknown;
@@ -383,11 +432,16 @@ async function createServer() {
 
       let userText = typeof body.userText === 'string' ? body.userText.trim() : '';
       let transcript = userText;
+      const alternatives = Array.isArray(body.alternatives)
+        ? body.alternatives
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .slice(0, 5)
+        : [];
 
       const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
       const audioMimeType = normalizeAudioMime(body.audioMimeType);
 
-      // If voice audio was recorded without client transcript, transcribe with gemini-3.5-transcribe
+      // If voice audio was recorded, transcribe with gemini-3.5-transcribe in ANY language & accent
       if (audioBase64 && !userText) {
         if (audioBase64.length > 10 * 1024 * 1024) {
           res.status(400).json({ error: 'El audio grabado es demasiado largo.' });
@@ -404,7 +458,7 @@ async function createServer() {
                 }
               },
               {
-                text: 'Transcribe exactamente lo que dice el usuario en español (manteniendo nombres de apps, juegos o comandos técnicos en inglés como Free Fire, Call of Duty, Shizuku, Root, ZRAM). Devuelve solo la transcripción literal sin comillas ni notas.'
+                text: 'Transcribe verbatim what the speaker says in ANY language, dialect, accent, regional pronunciation, slang, or mixed-language speech (code-switching). Preserve exact words, app/game titles, and technical terms in the speaker\'s own language without translating. Return only the literal transcript without quotes or commentary.'
               }
             ]
           }
@@ -427,9 +481,13 @@ async function createServer() {
           }))
         });
       } else if (userText) {
+        const promptForModel =
+          alternatives.length > 1
+            ? `${userText}\n[Speech-to-text alternatives: ${alternatives.join(' | ')}]`
+            : userText;
         conversationContents.push({
           role: 'user',
-          parts: [{ text: userText }]
+          parts: [{ text: promptForModel }]
         });
       } else if (audioBase64) {
         // Audio was silent or unintelligible
@@ -437,6 +495,7 @@ async function createServer() {
           transcript: '',
           replyText: 'No alcancé a escuchar ningún comando. Intenta hablar más cerca del micrófono.',
           functionCalls: [],
+          groundingLinks: [],
           modelContent: null,
           contents: conversationContents
         });
@@ -452,7 +511,13 @@ async function createServer() {
         config: {
           systemInstruction: buildSystemInstruction(body.context),
           thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          tools: [{ functionDeclarations: ASSISTANT_TOOLS }]
+          tools: [
+            { googleSearch: {} },
+            { functionDeclarations: ASSISTANT_TOOLS }
+          ],
+          toolConfig: {
+            includeServerSideToolInvocations: true
+          }
         }
       });
 
@@ -463,6 +528,22 @@ async function createServer() {
         args: (fc.args ?? {}) as Record<string, unknown>
       }));
 
+      const groundingChunks = response.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+      const groundingLinks = groundingChunks
+        .map((chunk) => {
+          const uri = chunk?.web?.uri;
+          const title = chunk?.web?.title;
+          if (typeof uri === 'string' && (uri.startsWith('https://') || uri.startsWith('http://'))) {
+            return {
+              label: typeof title === 'string' && title.trim() ? title.trim() : uri,
+              url: uri
+            };
+          }
+          return null;
+        })
+        .filter((x): x is { label: string; url: string } => x !== null)
+        .slice(0, 4);
+
       const updatedContents = modelContent
         ? [...conversationContents, modelContent]
         : conversationContents;
@@ -471,6 +552,7 @@ async function createServer() {
         transcript,
         replyText: (response.text ?? '').trim(),
         functionCalls,
+        groundingLinks,
         modelContent,
         contents: updatedContents
       });
@@ -512,7 +594,7 @@ async function createServer() {
               {
                 text: cleanText,
                 speechMetadata: {
-                  style: 'Clear, friendly, concise Spanish voice assistant'
+                  style: 'Clear, friendly, concise multilingual voice assistant speaking naturally in the exact language of the text'
                 }
               }
             ]

@@ -74,6 +74,7 @@ export interface AssistantTurnResponse {
   transcript?: string;
   replyText: string;
   functionCalls: AssistantFunctionCall[];
+  groundingLinks?: VoiceExternalLink[];
   modelContent: unknown;
   contents: unknown[];
 }

@@ -44,14 +44,6 @@ interface VoiceAssistantPanelProps {
   executeFunctionCall: (call: AssistantFunctionCall) => Promise<ExecutedToolResult>;
 }
 
-const QUICK_PROMPTS = [
-  'Agrega Free Fire y Call of Duty en modo boost',
-  'Limpia la RAM, activa perfil extremo y red baja latencia',
-  'Escanea y repara todas las fallas del sistema',
-  'Sube el brillo del teléfono al máximo y pon 120Hz',
-  'Abre YouTube fuera de la app'
-];
-
 function nowTimeStr(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
@@ -67,7 +59,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     {
       id: 'welcome',
       role: 'assistant',
-      text: '¡Hola! Soy Boost6 Voice AI. Pídeme por voz agregar aplicaciones para optimizar, limpiar la RAM, reparar fallas o ejecutar comandos dentro y fuera de la app.',
+      text: '¡Hola! Soy Boost6 Voice AI. Háblame o escríbeme en cualquier idioma y pídeme lo que necesites dentro o fuera de la app.',
       timestamp: nowTimeStr()
     }
   ]);
@@ -235,6 +227,14 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         geminiHistoryRef.current = turn.contents;
       }
 
+      if (turn.groundingLinks && turn.groundingLinks.length > 0) {
+        for (const gLink of turn.groundingLinks) {
+          if (!collectedLinks.some((l) => l.url === gLink.url)) {
+            collectedLinks.push(gLink);
+          }
+        }
+      }
+
       const finalReply =
         turn.replyText.trim() ||
         (collectedBadges.length > 0
@@ -297,7 +297,10 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
           start: () => void;
           stop: () => void;
         })();
-        rec.lang = 'es-ES';
+        rec.lang =
+          typeof navigator !== 'undefined' && navigator.language
+            ? navigator.language
+            : 'es-ES';
         rec.continuous = true;
         rec.interimResults = true;
         rec.onresult = (ev) => {
@@ -493,12 +496,12 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   </h2>
                   <p className="text-[11px] text-zinc-400 truncate">
                     {isRecording
-                      ? 'Escuchando tu voz...'
+                      ? 'Escuchando en cualquier idioma...'
                       : isProcessing
                       ? 'Analizando y ejecutando...'
                       : isSpeaking
                       ? 'Hablando respuesta...'
-                      : 'Control total por voz · Dentro y fuera'}
+                      : 'Cualquier idioma · Dentro y fuera'}
                   </p>
                 </div>
               </div>
@@ -551,21 +554,6 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-            </div>
-
-            {/* Quick Voice Command Chips */}
-            <div className="px-3.5 py-2 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto scrollbar-none bg-black/25">
-              {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={isProcessing || isRecording}
-                  onClick={() => runAssistantConversation({ userText: prompt })}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-900/90 hover:bg-blue-600/25 border border-white/[0.08] hover:border-blue-500/35 text-[11px] text-zinc-300 hover:text-white whitespace-nowrap shrink-0 transition-colors disabled:opacity-45 cursor-pointer"
-                >
-                  {prompt}
-                </button>
-              ))}
             </div>
 
             {/* Conversation Feed */}
@@ -689,7 +677,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                   value={inputText}
                   onChange={(e) => setInputText(e.target.value)}
                   disabled={isProcessing || isRecording}
-                  placeholder="Habla o escribe cualquier comando..."
+                  placeholder="Habla o escribe en cualquier idioma..."
                   className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl bg-zinc-900 border border-white/10 text-[13px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500 disabled:opacity-50"
                 />
 
