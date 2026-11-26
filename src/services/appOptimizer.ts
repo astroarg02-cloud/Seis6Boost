@@ -24,9 +24,25 @@ export function sanitizePackageName(raw: string): string {
   return raw.trim().replace(/[^a-zA-Z0-9._]/g, '');
 }
 
+const EXTRA_LABELS: Record<string, string> = {
+  'com.zhiliaoapp.musically': 'TikTok',
+  'com.ss.android.ugc.trill': 'TikTok',
+  'com.discord': 'Discord',
+  'org.telegram.messenger': 'Telegram',
+  'com.netflix.mediaclient': 'Netflix',
+  'com.facebook.katana': 'Facebook',
+  'com.facebook.orca': 'Messenger',
+  'com.android.chrome': 'Chrome',
+  'com.twitter.android': 'X',
+  'com.supercell.brawlstars': 'Brawl Stars',
+  'com.supercell.clashroyale': 'Clash Royale',
+  'com.miHoYo.GenshinImpact': 'Genshin Impact'
+};
+
 export function formatPackageLabel(pkg: string): string {
   const known = POPULAR_ANDROID_APPS.find((p) => p.packageName === pkg);
   if (known) return known.label;
+  if (EXTRA_LABELS[pkg]) return EXTRA_LABELS[pkg];
   const parts = pkg.split('.');
   const last = parts[parts.length - 1] || pkg;
   return last.charAt(0).toUpperCase() + last.slice(1);

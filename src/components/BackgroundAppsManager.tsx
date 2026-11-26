@@ -34,6 +34,7 @@ import {
   MotionCard,
   SNAPPY_SPRING
 } from './MotionPrimitives';
+import { AndroidAppIcon } from './AndroidAppIcon';
 
 interface BackgroundAppsManagerProps {
   privState: PrivilegeState;
@@ -254,20 +255,29 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
           </div>
 
           <form onSubmit={handleAddCustom} className="space-y-2.5">
-            <input
-              type="text"
-              value={labelInput}
-              onChange={(e) => setLabelInput(e.target.value)}
-              placeholder="Nombre visible (ej. Free Fire)"
-              className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-[13px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-            />
-            <input
-              type="text"
-              value={packageInput}
-              onChange={(e) => setPackageInput(e.target.value)}
-              placeholder="Paquete (ej. com.dts.freefireth)"
-              className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 font-mono text-[12.5px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
-            />
+            <div className="flex items-center gap-2.5">
+              <AndroidAppIcon
+                packageName={packageInput || 'com.android.app'}
+                label={labelInput || formatPackageLabel(packageInput || 'App')}
+                size="lg"
+              />
+              <div className="flex-1 min-w-0 space-y-2">
+                <input
+                  type="text"
+                  value={labelInput}
+                  onChange={(e) => setLabelInput(e.target.value)}
+                  placeholder="Nombre visible (ej. Free Fire)"
+                  className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 text-[13px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                />
+                <input
+                  type="text"
+                  value={packageInput}
+                  onChange={(e) => setPackageInput(e.target.value)}
+                  placeholder="Paquete (ej. com.dts.freefireth)"
+                  className="w-full px-3 py-2 rounded-xl bg-black/60 border border-white/10 font-mono text-[12.5px] text-white placeholder:text-zinc-500 focus:outline-none focus:border-blue-500"
+                />
+              </div>
+            </div>
 
             <div className="p-1 rounded-xl bg-black/60 border border-white/[0.08] grid grid-cols-2 gap-1">
               <motion.button
@@ -363,15 +373,22 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                 return (
                   <div
                     key={item.packageName}
-                    className="px-2.5 py-2 rounded-xl bg-black/45 border border-white/[0.06] flex items-center justify-between gap-2"
+                    className="px-2.5 py-2 rounded-xl bg-black/45 border border-white/[0.06] flex items-center justify-between gap-2.5"
                   >
-                    <div className="min-w-0">
-                      <p className="text-[12.5px] font-medium text-white truncate">
-                        {item.label}
-                      </p>
-                      <p className="text-[10px] font-mono text-zinc-500 truncate">
-                        {item.packageName}
-                      </p>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AndroidAppIcon
+                        packageName={item.packageName}
+                        label={item.label}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-medium text-white truncate">
+                          {item.label}
+                        </p>
+                        <p className="text-[10px] font-mono text-zinc-500 truncate">
+                          {item.packageName}
+                        </p>
+                      </div>
                     </div>
                     <motion.button
                       type="button"
@@ -437,23 +454,30 @@ export const BackgroundAppsManager: React.FC<BackgroundAppsManagerProps> = ({
                       className="p-3.5 rounded-2xl bg-black/45 border border-white/[0.08] space-y-2.5 transform-gpu"
                     >
                       <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[14px] font-semibold text-white truncate">
-                              {app.label}
-                            </span>
-                            <span className="text-zinc-700" aria-hidden="true">·</span>
-                            <span
-                              className={`text-[11px] font-mono font-medium ${
-                                app.mode === 'boost' ? 'text-blue-400' : 'text-emerald-400'
-                              }`}
-                            >
-                              {app.mode === 'boost' ? 'Boost 2º Plano' : 'Eco RAM / °C'}
-                            </span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <AndroidAppIcon
+                            packageName={app.packageName}
+                            label={app.label}
+                            size="md"
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-[14px] font-semibold text-white truncate">
+                                {app.label}
+                              </span>
+                              <span className="text-zinc-700" aria-hidden="true">·</span>
+                              <span
+                                className={`text-[11px] font-mono font-medium shrink-0 ${
+                                  app.mode === 'boost' ? 'text-blue-400' : 'text-emerald-400'
+                                }`}
+                              >
+                                {app.mode === 'boost' ? 'Boost 2º Plano' : 'Eco RAM / °C'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
+                              {app.packageName}
+                            </p>
                           </div>
-                          <p className="text-[11px] font-mono text-zinc-400 truncate mt-0.5">
-                            {app.packageName}
-                          </p>
                         </div>
 
                         <CupertinoSwitch
