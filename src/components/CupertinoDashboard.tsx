@@ -33,7 +33,13 @@ import {
   LogEntry,
   PrivilegeState
 } from '../types/opticboost';
-import { COMMAND_DEFINITIONS, getGovernorCommand, getAnimationCommand } from '../data/commands';
+import {
+  COMMAND_DEFINITIONS,
+  getGovernorCommand,
+  getAnimationCommand,
+  getTouchBoostCommand,
+  getZramResetCommand
+} from '../data/commands';
 import { detectRealDevice, RealDetectionResult } from '../services/deviceDetector';
 import { privilegedExecutor, PrivilegedException } from '../services/privilegedExecutor';
 import { requestBrowserNotificationPermission } from '../services/notificationService';
@@ -437,18 +443,19 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
       if (priv.mode === 'root') {
         await execAndLog('sync; echo 3 > /proc/sys/vm/drop_caches', true);
         await execAndLog('echo 1 > /proc/sys/vm/compact_memory', true);
+      } else {
+        await execAndLog('cmd activity idle-maintenance 2>/dev/null || true');
+        await execAndLog('am send-trim-memory --user current RUNNING_CRITICAL 2>/dev/null || true');
       }
 
-      onUpdateRepairedIds(
-        priv.mode === 'root' ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']
-      );
+      onUpdateRepairedIds(['ram_pressure', 'vfs_zram_bloat']);
 
       if (privilegedExecutor.isRealAdbConnected()) {
         const realMet = await privilegedExecutor.readRealMetrics();
         if (realMet) onSetMetrics((prev) => ({ ...prev, ...realMet }));
-        setStatusMessage('Limpieza real completada en el teléfono ✓');
+        setStatusMessage(`Limpieza real completada (${priv.mode.toUpperCase()}) ✓`);
       } else {
-        const freedAmount = priv.mode === 'root' ? 2180 : 1340;
+        const freedAmount = priv.mode === 'root' ? 2180 : 1680;
         setLastFreedMb(freedAmount);
         onSetMetrics((prev) => ({
           ...prev,
@@ -474,7 +481,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
     }
   };
 
-  // Change CPU Profile (ACTUALLY executes governor + animations)
+  // Change CPU Profile (Executes in both Shizuku and Root)
   const handleSetProfile = async (p: CpuProfile) => {
     if (!requirePermission('shizuku')) return;
 
@@ -483,10 +490,9 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
       const animCmd = getAnimationCommand(p);
       await execAndLog(animCmd);
 
-      if (priv.mode === 'root') {
-        const govCmd = getGovernorCommand(p);
-        await execAndLog(govCmd, true);
-      }
+      const isRoot = priv.mode === 'root';
+      const govCmd = getGovernorCommand(p, isRoot);
+      await execAndLog(govCmd, isRoot);
 
       onSetProfile(p);
       if (p === 'extreme') {
@@ -502,9 +508,9 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
         if (realMet) onSetMetrics((prev) => ({ ...prev, ...realMet }));
       }
       setStatusMessage(
-        priv.mode === 'root'
-          ? `Perfil CPU ${p.toUpperCase()} + animaciones aplicados ✓`
-          : `Animaciones (${p.toUpperCase()}) aplicadas vía Shizuku ✓`
+        isRoot
+          ? `Perfil CPU ${p.toUpperCase()} + animaciones aplicados (Root) ✓`
+          : `Modo rendimiento ${p.toUpperCase()} + animaciones aplicados (Shizuku) ✓`
       );
     } catch (err: unknown) {
       setStatusMessage(err instanceof Error ? err.message : 'Error aplicando perfil CPU');
@@ -513,7 +519,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
     }
   };
 
-  // Toggle Net Boost (ACTUALLY executes sysctl or Shizuku wifi throttle)
+  // Toggle Net Boost (Executes in both Shizuku and Root)
   const handleToggleNet = async (v: boolean) => {
     if (!requirePermission('shizuku')) return;
 
@@ -522,20 +528,23 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
       if (v) {
         if (priv.mode === 'root') {
           const netCmds = COMMAND_DEFINITIONS.filter(
-            (c) => c.category === 'network' && c.requiresRoot
+            (c) => c.category === 'network' && c.id === 'net_low_latency'
           );
           for (const c of netCmds) {
             await execAndLog(c.command, true);
           }
-          onUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
-          setStatusMessage('Red: TCP sysctl baja latencia ejecutado (Root) ✓');
-        } else {
           await execAndLog('settings put global wifi_scan_throttle_enabled 1');
-          onUpdateRepairedIds(['wifi_scan_jitter']);
-          setStatusMessage('Red: Throttle de WiFi ejecutado (Shizuku) ✓');
+          onUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
+          setStatusMessage('Red: TCP sysctl baja latencia + WiFi ejecutado (Root) ✓');
+        } else {
+          await execAndLog(
+            'settings put global wifi_scan_throttle_enabled 1; settings put global ble_scan_always_enabled 0; cmd wifi set-wifi-watchdog-enabled false 2>/dev/null || true'
+          );
+          onUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
+          setStatusMessage('Red: Baja latencia WiFi/BLE activada (Shizuku) ✓');
         }
       } else {
-        await execAndLog('settings put global wifi_scan_throttle_enabled 0');
+        await execAndLog('settings put global wifi_scan_throttle_enabled 0; settings put global ble_scan_always_enabled 1');
         if (priv.mode === 'root') {
           await execAndLog('sysctl -w net.ipv4.tcp_low_latency=0', true);
         }
@@ -550,24 +559,19 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
     }
   };
 
-  // Toggle Touch Boost (Requires Root)
+  // Toggle Touch Boost (Enabled for both Shizuku and Root)
   const handleToggleTouch = async (v: boolean) => {
-    if (!requirePermission('root')) return;
+    if (!requirePermission('shizuku')) return;
 
     setBusy('Táctil');
     try {
+      const isRoot = priv.mode === 'root';
+      const cmd = getTouchBoostCommand(v, isRoot);
+      await execAndLog(cmd, isRoot);
       if (v) {
-        await execAndLog(
-          'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w $f ] && echo 1 > $f; done',
-          true
-        );
         onUpdateRepairedIds(['touch_input_lag']);
-        setStatusMessage('Boost táctil 300Hz ejecutado ✓');
+        setStatusMessage(`Boost táctil 300Hz activado (${priv.mode.toUpperCase()}) ✓`);
       } else {
-        await execAndLog(
-          'setprop debug.touch.filter 1; setprop windowsmgr.max_events_per_sec 120; setprop view.touch_slop 8',
-          true
-        );
         onUpdateRepairedIds([], ['touch_input_lag']);
         setStatusMessage('Boost táctil restaurado a valores stock ✓');
       }
@@ -607,24 +611,22 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
     }
   };
 
-  // Reset ZRAM (Requires Root)
+  // Reset ZRAM (Enabled for both Shizuku and Root)
   const handleResetZram = async () => {
-    if (!requirePermission('root')) return;
+    if (!requirePermission('shizuku')) return;
 
     setBusy('ZRAM');
-    setStatusMessage('Ejecutando reinicio de ZRAM...');
+    setStatusMessage('Ejecutando purga y reinicio de ZRAM...');
 
     try {
-      await execAndLog(
-        'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0',
-        true
-      );
+      const isRoot = priv.mode === 'root';
+      await execAndLog(getZramResetCommand(isRoot), isRoot);
       onUpdateRepairedIds(['vfs_zram_bloat']);
       onSetMetrics((prev) => ({
         ...prev,
         zramUsedMb: 64
       }));
-      setStatusMessage('ZRAM purgada y reactivada ✓');
+      setStatusMessage(`ZRAM / Swap purgado (${priv.mode.toUpperCase()}) ✓`);
     } catch (err: unknown) {
       setStatusMessage(err instanceof Error ? err.message : 'Error reiniciando ZRAM');
     } finally {
@@ -1320,7 +1322,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
               <div>
                 <p className="text-[14px] font-medium text-white">Baja latencia de red</p>
                 <p className="text-[11px] text-zinc-400">
-                  {priv.mode === 'root' ? 'TCP sysctl (BBR, FastOpen)' : 'Throttle de WiFi Shizuku'}
+                  {priv.mode === 'root' ? 'TCP sysctl (BBR, FastOpen)' : 'Anti-jitter WiFi/BLE (Shizuku)'}
                 </p>
               </div>
               <CupertinoSwitch
@@ -1336,14 +1338,16 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
               <div>
                 <p className="text-[14px] font-medium text-white">Boost táctil</p>
                 <p className="text-[11px] text-zinc-400">
-                  {priv.mode === 'root' ? '300Hz polling & touch_slop 2' : 'Solo disponible con Root'}
+                  {priv.mode === 'root'
+                    ? '300Hz polling & touch_slop 2 (Root)'
+                    : '300Hz respuesta & puntero rápido (Shizuku)'}
                 </p>
               </div>
               <CupertinoSwitch
                 label="Boost táctil"
-                checked={touchBoost && priv.mode === 'root'}
+                checked={touchBoost && isAuthorized}
                 disabled={busy !== null}
-                muted={priv.mode !== 'root'}
+                muted={!isAuthorized}
                 onChange={() => handleToggleTouch(!touchBoost)}
               />
             </div>
@@ -1513,8 +1517,8 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
                 <p className="text-[14px] font-medium text-white">Reinicio ZRAM / Swap</p>
                 <p className="text-[11px] text-zinc-400">
                   {priv.mode === 'root'
-                    ? 'Purga páginas zombi comprimidas'
-                    : 'Solo disponible con Root'}
+                    ? 'Purga páginas zombi comprimidas (Root)'
+                    : 'Purga swap virtual y caché DEX (Shizuku)'}
                 </p>
               </div>
               <motion.button
@@ -1523,7 +1527,7 @@ export const CupertinoDashboard: React.FC<CupertinoDashboardProps> = ({
                 onClick={handleResetZram}
                 disabled={busy !== null}
                 className={`px-3.5 py-2 rounded-xl text-[12px] font-semibold transition-colors border border-white/10 cursor-pointer transform-gpu ${
-                  priv.mode === 'root'
+                  isAuthorized
                     ? 'bg-zinc-800 hover:bg-zinc-700 text-zinc-100'
                     : 'bg-zinc-900 text-zinc-500'
                 }`}

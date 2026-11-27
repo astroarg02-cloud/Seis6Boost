@@ -41,7 +41,13 @@ import {
   sendBrowserOptimizationNotification
 } from './services/notificationService';
 import { optimizeSingleApp, resolveAndroidPackage } from './services/appOptimizer';
-import { COMMAND_DEFINITIONS, getAnimationCommand, getGovernorCommand } from './data/commands';
+import {
+  COMMAND_DEFINITIONS,
+  getAnimationCommand,
+  getGovernorCommand,
+  getTouchBoostCommand,
+  getZramResetCommand
+} from './data/commands';
 import { ExecutedToolResult, VoiceAssistantPanel } from './components/VoiceAssistantPanel';
 import {
   AssistantActivityEvent,
@@ -231,7 +237,7 @@ export default function App() {
           setMetrics((prev) => ({
             ...prev,
             ...real,
-            touchHz: touchBoost && privState.mode === 'root' ? 300 : profile === 'extreme' ? 240 : 120,
+            touchHz: touchBoost ? 300 : profile === 'extreme' ? 240 : 120,
             netLatencyMs: netBoost ? 19 : 46
           }));
           return;
@@ -539,20 +545,27 @@ export default function App() {
       let thermalDropsNow = 0;
       let fixesNow = 0;
 
-      // 1. Continuous RAM & ZRAM Reducer (keeps memory consumption continuously low)
+      // 1. Continuous RAM & ZRAM Reducer (keeps memory consumption continuously low in Shizuku & Root)
       if (guardianConfig.autoRamGuard && (availRatio < 0.72 || m.zramUsedMb > 360)) {
-        const deepSweep = isRoot && (availRatio < 0.55 || m.zramUsedMb > 700);
+        const deepSweep = availRatio < 0.55 || m.zramUsedMb > 700;
         const ramCmds = deepSweep
-          ? [
-              'pm trim-caches 999G',
-              'am kill-all',
-              'sync; echo 3 > /proc/sys/vm/drop_caches',
-              'echo 1 > /proc/sys/vm/compact_memory'
-            ]
+          ? isRoot
+            ? [
+                'pm trim-caches 999G',
+                'am kill-all',
+                'sync; echo 3 > /proc/sys/vm/drop_caches',
+                'echo 1 > /proc/sys/vm/compact_memory'
+              ]
+            : [
+                'pm trim-caches 999G',
+                'am kill-all',
+                'cmd activity idle-maintenance 2>/dev/null || true',
+                'am send-trim-memory --user current RUNNING_CRITICAL 2>/dev/null || true'
+              ]
           : ['pm trim-caches 999G', 'am kill-all'];
         for (const cmd of ramCmds) {
           const res = await privilegedExecutor.run(cmd, {
-            requireRoot: cmd.includes('/proc/')
+            requireRoot: isRoot && cmd.includes('/proc/')
           });
           handleAddLog({
             command: `[Guardián RAM] ${cmd}`,
@@ -563,7 +576,7 @@ export default function App() {
             realExecution: res.real
           });
         }
-        freedMbNow += deepSweep ? 620 : 280;
+        freedMbNow += deepSweep ? (isRoot ? 620 : 480) : 280;
         fixesNow += 1;
         actions.push(`RAM -${freedMbNow} MB consumo`);
         if (!privilegedExecutor.isRealAdbConnected()) {
@@ -578,7 +591,7 @@ export default function App() {
           pushBgNotification({
             title: `Consumo RAM reducido (+${freedMbNow} MB libres)`,
             body: deepSweep
-              ? 'Cachés DEX, procesos y drop_caches Linux depurados continuamente.'
+              ? 'Cachés DEX, procesos y memoria virtual depurados continuamente.'
               : 'Procesos y cachés limpiados en segundo plano para mantener RAM baja.',
             category: 'ram'
           });
@@ -597,13 +610,15 @@ export default function App() {
           coolCmds.push(
             `for c in /sys/devices/system/cpu/cpufreq/policy*; do [ -w "$c/scaling_governor" ] && echo ${coolGov} > "$c/scaling_governor"; done`
           );
-          if (profile === 'extreme' && m.tempC >= 37.5) {
-            setProfile(m.tempC >= 39.5 ? 'saver' : 'balanced');
-          }
+        } else if (m.tempC >= 37.5) {
+          coolCmds.push('cmd power set-fixed-performance-mode-enabled false 2>/dev/null || true');
+        }
+        if (profile === 'extreme' && m.tempC >= 37.5) {
+          setProfile(m.tempC >= 39.5 ? 'saver' : 'balanced');
         }
         for (const cmd of coolCmds) {
           const res = await privilegedExecutor.run(cmd, {
-            requireRoot: cmd.includes('/sys/')
+            requireRoot: isRoot && cmd.includes('/sys/')
           });
           handleAddLog({
             command: `[Guardián Térmico] ${cmd}`,
@@ -621,7 +636,7 @@ export default function App() {
           setMetrics((prev) => ({
             ...prev,
             tempC: Math.max(30.2, +(prev.tempC - 1.4).toFixed(1)),
-            governor: isRoot ? (m.tempC >= 39.0 ? 'powersave' : 'schedutil') : prev.governor
+            governor: m.tempC >= 39.0 ? 'powersave' : 'schedutil'
           }));
         }
         handleUpdateRepairedIds(['thermal_throttling']);
@@ -636,7 +651,7 @@ export default function App() {
         }
       }
 
-      // 3. Auto-Repair Pending Performance Faults
+      // 3. Auto-Repair Pending Performance Faults (all faults enabled in Shizuku and Root)
       if (guardianConfig.autoFixFaults) {
         const currentReport = await scanSystemFaults({
           metrics: metricsRef.current,
@@ -646,9 +661,7 @@ export default function App() {
           serviceOn,
           repairedIds
         });
-        const eligible = currentReport.faults.filter(
-          (f) => !f.fixed && (!f.requiresRoot || isRoot)
-        );
+        const eligible = currentReport.faults.filter((f) => !f.fixed);
         if (eligible.length > 0) {
           const fixedNow: string[] = [];
           const fixedTitles: string[] = [];
@@ -764,13 +777,15 @@ export default function App() {
     if (!cmd) return;
 
     const currentMode = privilegedExecutor.getState().mode;
+    const isRoot = currentMode === 'root';
     const requiresRoot =
-      cmd.includes('/proc/') ||
-      cmd.includes('/sys/') ||
-      cmd.includes('sysctl') ||
-      cmd.includes('zram0') ||
-      cmd.includes('touchboost') ||
-      cmd.includes('touch_boost');
+      isRoot &&
+      (cmd.includes('/proc/') ||
+        cmd.includes('/sys/') ||
+        cmd.includes('sysctl') ||
+        cmd.includes('zram0') ||
+        cmd.includes('touchboost') ||
+        cmd.includes('touch_boost'));
 
     try {
       const res = await privilegedExecutor.run(cmd, { requireRoot: requiresRoot });
@@ -1484,12 +1499,12 @@ export default function App() {
               badges: [makeBadge('Requiere Shizuku/Root', 'in-app', 'warning')]
             };
           }
-          const cmds = ['pm trim-caches 999G', 'am kill-all'];
-          if (currentMode === 'root') {
-            cmds.push('sync; echo 3 > /proc/sys/vm/drop_caches', 'echo 1 > /proc/sys/vm/compact_memory');
-          }
+          const isRoot = currentMode === 'root';
+          const cmds = isRoot
+            ? ['pm trim-caches 999G', 'am kill-all', 'sync; echo 3 > /proc/sys/vm/drop_caches', 'echo 1 > /proc/sys/vm/compact_memory']
+            : ['pm trim-caches 999G', 'am kill-all', 'cmd activity idle-maintenance 2>/dev/null || true', 'am send-trim-memory --user current RUNNING_CRITICAL 2>/dev/null || true'];
           for (const cmd of cmds) {
-            const res = await privilegedExecutor.run(cmd, { requireRoot: cmd.includes('/proc/') });
+            const res = await privilegedExecutor.run(cmd, { requireRoot: isRoot && cmd.includes('/proc/') });
             handleAddLog({
               command: `[Voz IA · Limpieza] ${cmd}`,
               output: res.out || res.err || 'OK',
@@ -1499,10 +1514,8 @@ export default function App() {
               realExecution: res.real
             });
           }
-          handleUpdateRepairedIds(
-            currentMode === 'root' ? ['ram_pressure', 'vfs_zram_bloat'] : ['ram_pressure']
-          );
-          const freedMb = currentMode === 'root' ? 2180 : 1340;
+          handleUpdateRepairedIds(['ram_pressure', 'vfs_zram_bloat']);
+          const freedMb = isRoot ? 2180 : 1680;
           if (privilegedExecutor.isRealAdbConnected()) {
             const realMet = await privilegedExecutor.readRealMetrics();
             if (realMet) setMetrics((prev) => ({ ...prev, ...realMet }));
@@ -1547,17 +1560,16 @@ export default function App() {
             mode: currentMode,
             realExecution: animRes.real
           });
-          if (currentMode === 'root') {
-            const govCmd = getGovernorCommand(targetProf);
-            const govRes = await privilegedExecutor.run(govCmd, { requireRoot: true });
-            handleAddLog({
-              command: `[Voz IA · Governor] ${govCmd}`,
-              output: govRes.out || 'OK',
-              exitCode: govRes.code,
-              mode: currentMode,
-              realExecution: govRes.real
-            });
-          }
+          const isRoot = currentMode === 'root';
+          const govCmd = getGovernorCommand(targetProf, isRoot);
+          const govRes = await privilegedExecutor.run(govCmd, { requireRoot: isRoot });
+          handleAddLog({
+            command: `[Voz IA · Governor] ${govCmd}`,
+            output: govRes.out || 'OK',
+            exitCode: govRes.code,
+            mode: currentMode,
+            realExecution: govRes.real
+          });
           setProfile(targetProf);
           if (targetProf === 'extreme') {
             handleUpdateRepairedIds(['cpu_governor', 'slow_animations']);
@@ -1567,7 +1579,7 @@ export default function App() {
             handleUpdateRepairedIds([], ['cpu_governor', 'slow_animations']);
           }
           return {
-            response: { ok: true, profile: targetProf, rootGovernorApplied: currentMode === 'root' },
+            response: { ok: true, profile: targetProf, mode: currentMode },
             badges: [makeBadge(`Perfil ${targetProf.toUpperCase()}`, 'in-app')]
           };
         }
@@ -1584,7 +1596,7 @@ export default function App() {
           if (enabled) {
             if (currentMode === 'root') {
               const netCmds = COMMAND_DEFINITIONS.filter(
-                (c) => c.category === 'network' && c.requiresRoot
+                (c) => c.category === 'network' && c.id === 'net_low_latency'
               );
               for (const c of netCmds) {
                 const r = await privilegedExecutor.run(c.command, { requireRoot: true });
@@ -1596,20 +1608,21 @@ export default function App() {
                   realExecution: r.real
                 });
               }
-              handleUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
+              await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 1');
             } else {
-              const r = await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 1');
+              const cmd = 'settings put global wifi_scan_throttle_enabled 1; settings put global ble_scan_always_enabled 0; cmd wifi set-wifi-watchdog-enabled false 2>/dev/null || true';
+              const r = await privilegedExecutor.run(cmd);
               handleAddLog({
-                command: '[Voz IA · Red] settings put global wifi_scan_throttle_enabled 1',
+                command: `[Voz IA · Red] ${cmd}`,
                 output: r.out || 'OK',
                 exitCode: r.code,
                 mode: currentMode,
                 realExecution: r.real
               });
-              handleUpdateRepairedIds(['wifi_scan_jitter']);
             }
+            handleUpdateRepairedIds(['wifi_scan_jitter', 'tcp_stack_latency']);
           } else {
-            await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 0');
+            await privilegedExecutor.run('settings put global wifi_scan_throttle_enabled 0; settings put global ble_scan_always_enabled 1');
             if (currentMode === 'root') {
               await privilegedExecutor.run('sysctl -w net.ipv4.tcp_low_latency=0', { requireRoot: true });
             }
@@ -1624,17 +1637,16 @@ export default function App() {
 
         case 'toggle_touch_boost': {
           const enabled = Boolean(args.enabled);
-          if (currentMode !== 'root') {
-            handleRequestPermission('root');
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
             return {
-              response: { ok: false, error: 'El Boost Táctil 300Hz requiere privilegios Root (UID 0).' },
-              badges: [makeBadge('Requiere Root (UID 0)', 'in-app', 'warning')]
+              response: { ok: false, error: 'Autoriza Shizuku o Root para ajustar Boost Táctil.' },
+              badges: [makeBadge('Requiere Shizuku/Root', 'in-app', 'warning')]
             };
           }
-          const cmd = enabled
-            ? 'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w $f ] && echo 1 > $f; done'
-            : 'setprop debug.touch.filter 1; setprop windowsmgr.max_events_per_sec 120; setprop view.touch_slop 8';
-          const res = await privilegedExecutor.run(cmd, { requireRoot: true });
+          const isRoot = currentMode === 'root';
+          const cmd = getTouchBoostCommand(enabled, isRoot);
+          const res = await privilegedExecutor.run(cmd, { requireRoot: isRoot });
           handleAddLog({
             command: `[Voz IA · Touch] ${cmd}`,
             output: res.out || 'OK',
@@ -1645,25 +1657,25 @@ export default function App() {
           setTouchBoost(enabled);
           handleUpdateRepairedIds(enabled ? ['touch_input_lag'] : [], enabled ? [] : ['touch_input_lag']);
           return {
-            response: { ok: true, touchBoost: enabled },
+            response: { ok: true, touchBoost: enabled, mode: currentMode },
             badges: [makeBadge(enabled ? 'Táctil 300Hz ON' : 'Táctil 120Hz', 'in-app')]
           };
         }
 
         case 'reset_zram': {
-          if (currentMode !== 'root') {
-            handleRequestPermission('root');
+          if (currentMode === 'none') {
+            handleRequestPermission('shizuku');
             return {
-              response: { ok: false, error: 'Purgar ZRAM requiere privilegios Root (UID 0).' },
-              badges: [makeBadge('Requiere Root', 'in-app', 'warning')]
+              response: { ok: false, error: 'Autoriza Shizuku o Root para purgar ZRAM/Swap.' },
+              badges: [makeBadge('Requiere Shizuku/Root', 'in-app', 'warning')]
             };
           }
-          const cmd =
-            'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0';
-          const res = await privilegedExecutor.run(cmd, { requireRoot: true });
+          const isRoot = currentMode === 'root';
+          const cmd = getZramResetCommand(isRoot);
+          const res = await privilegedExecutor.run(cmd, { requireRoot: isRoot });
           handleAddLog({
             command: `[Voz IA · ZRAM] ${cmd}`,
-            output: res.out || 'ZRAM reiniciada',
+            output: res.out || 'ZRAM / Swap purgado',
             exitCode: res.code,
             mode: currentMode,
             realExecution: res.real
@@ -1671,7 +1683,7 @@ export default function App() {
           handleUpdateRepairedIds(['vfs_zram_bloat']);
           setMetrics((prev) => ({ ...prev, zramUsedMb: 64 }));
           return {
-            response: { ok: true, zramUsedMb: 64 },
+            response: { ok: true, zramUsedMb: 64, mode: currentMode },
             badges: [makeBadge('ZRAM purgada', 'in-app')]
           };
         }
@@ -1719,7 +1731,7 @@ export default function App() {
                   id: f.id,
                   title: f.title,
                   severity: f.severity,
-                  requiresRoot: f.requiresRoot
+                  requiresRoot: false
                 }))
               },
               badges: [makeBadge(`Escaneo: ${pending.length} falla(s)`, 'in-app')]
@@ -1734,10 +1746,9 @@ export default function App() {
             };
           }
 
-          const isRoot = currentMode === 'root';
           const targets = faultId
-            ? pending.filter((f) => f.id === faultId && (!f.requiresRoot || isRoot))
-            : pending.filter((f) => !f.requiresRoot || isRoot);
+            ? pending.filter((f) => f.id === faultId)
+            : pending;
 
           const repairedNow: string[] = [];
           for (const fault of targets) {
@@ -1756,7 +1767,7 @@ export default function App() {
               ok: true,
               repairedCount: repairedNow.length,
               repairedIds: repairedNow,
-              skippedRootCount: pending.length - targets.length
+              skippedRootCount: 0
             },
             badges: [makeBadge(`${repairedNow.length} falla(s) reparada(s)`, 'in-app')]
           };

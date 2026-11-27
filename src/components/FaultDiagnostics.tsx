@@ -10,7 +10,6 @@ import {
   Layers,
   Lock,
   RefreshCw,
-  Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -123,16 +122,10 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
 
   const handleFixSingle = async (fault: PerformanceFault) => {
     if (privState.mode === 'none') {
-      onRequestPermission(fault.requiresRoot ? 'root' : 'shizuku');
+      onRequestPermission('shizuku');
       setBannerMsg(
-        `Autoriza ${fault.requiresRoot ? 'Root' : 'Shizuku'} para reparar "${fault.title}".`
+        `Autoriza Shizuku o Root para reparar "${fault.title}".`
       );
-      return;
-    }
-
-    if (fault.requiresRoot && privState.mode !== 'root') {
-      onRequestPermission('root');
-      setBannerMsg(`"${fault.title}" modifica /proc o /sys y requiere permiso Root.`);
       return;
     }
 
@@ -144,7 +137,7 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
     if (res.ok) {
       onMarkRepaired(fault.id);
       onSyncAfterRepair([fault.id]);
-      setBannerMsg(`✓ Reparado: ${fault.title}`);
+      setBannerMsg(`✓ Reparado (${privState.mode.toUpperCase()}): ${fault.title}`);
       await runScan();
     } else {
       setBannerMsg(`Error al reparar "${fault.title}": ${res.error}`);
@@ -161,25 +154,16 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
     }
 
     const pending = report.faults.filter((f) => !f.fixed);
-    const eligible = pending.filter(
-      (f) => !f.requiresRoot || privState.mode === 'root'
-    );
-
-    if (eligible.length === 0) {
-      if (pending.some((f) => f.requiresRoot) && privState.mode !== 'root') {
-        onRequestPermission('root');
-        setBannerMsg('Las fallas restantes requieren permiso Root (UID 0).');
-      } else {
-        setBannerMsg('No hay fallas pendientes por reparar.');
-      }
+    if (pending.length === 0) {
+      setBannerMsg('No hay fallas pendientes por reparar.');
       return;
     }
 
     setFixingAll(true);
-    setBannerMsg(`Reparando ${eligible.length} fallas de rendimiento...`);
+    setBannerMsg(`Reparando ${pending.length} fallas de rendimiento en ${privState.mode.toUpperCase()}...`);
 
     const repairedNow: string[] = [];
-    for (const fault of eligible) {
+    for (const fault of pending) {
       setFixingId(fault.id);
       const res = await executeFaultRepair(fault, onAddLog);
       if (res.ok) {
@@ -193,11 +177,8 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
 
     if (repairedNow.length > 0) {
       onSyncAfterRepair(repairedNow);
-      const skippedRoot = pending.length - eligible.length;
       setBannerMsg(
-        skippedRoot > 0
-          ? `✓ ${repairedNow.length} fallas reparadas con Shizuku (${skippedRoot} requieren Root).`
-          : `✓ Todas las fallas detectadas (${repairedNow.length}) fueron reparadas.`
+        `✓ Todas las fallas detectadas (${repairedNow.length}) fueron reparadas con ${privState.mode.toUpperCase()}.`
       );
       try {
         confetti({ particleCount: 55, spread: 65, origin: { y: 0.7 } });
@@ -364,14 +345,6 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
             >
               <span>{bannerMsg}</span>
               <div className="flex items-center gap-3 shrink-0">
-                {privState.mode !== 'root' && pendingCount > 0 && (
-                  <button
-                    onClick={() => onRequestPermission('root')}
-                    className="text-[12px] font-semibold text-blue-400 hover:underline cursor-pointer"
-                  >
-                    Activar Root &rarr;
-                  </button>
-                )}
                 {onOpenTerminal && (
                   <button
                     onClick={onOpenTerminal}
@@ -485,7 +458,6 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
             {filteredFaults.map((fault, idx) => {
               const Icon = categoryIcon(fault.category);
               const isFixingThis = fixingId === fault.id;
-              const lockedByMode = fault.requiresRoot && privState.mode === 'shizuku';
 
               return (
                 <motion.div
@@ -540,12 +512,8 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
                               </span>
                             )}
                             <span className="text-zinc-700" aria-hidden="true">·</span>
-                            <span
-                              className={`font-mono ${
-                                fault.requiresRoot ? 'text-blue-300' : 'text-emerald-300'
-                              }`}
-                            >
-                              {fault.requiresRoot ? 'Requiere Root' : 'Shizuku OK'}
+                            <span className="font-mono text-emerald-300">
+                              Shizuku / Root OK
                             </span>
                           </div>
                         </div>
@@ -603,7 +571,7 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
                         onClick={() => handleFixSingle(fault)}
                         disabled={isFixingThis || fixingAll}
                         className={`px-3.5 py-2 rounded-xl text-[12px] font-semibold flex items-center gap-1.5 transition-colors shrink-0 cursor-pointer transform-gpu ${
-                          privState.mode === 'none' || lockedByMode
+                          privState.mode === 'none'
                             ? 'bg-zinc-800 hover:bg-zinc-700 text-amber-300 border border-amber-500/30'
                             : 'bg-blue-600 hover:bg-blue-500 text-white shadow-sm shadow-blue-600/20'
                         }`}
@@ -617,11 +585,6 @@ export const FaultDiagnostics: React.FC<FaultDiagnosticsProps> = ({
                           <>
                             <Lock className="w-3.5 h-3.5" />
                             <span>Autorizar</span>
-                          </>
-                        ) : lockedByMode ? (
-                          <>
-                            <Shield className="w-3.5 h-3.5" />
-                            <span>Usar Root</span>
                           </>
                         ) : (
                           <>

@@ -127,33 +127,37 @@ export const ShellTerminal: React.FC<ShellTerminalProps> = ({
 
       {/* Preset Command Snippets */}
       <div className="p-3 bg-[#0d0e12] border-b border-white/[0.06] max-h-36 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-2 text-left">
-        {filteredCommands.map((cmd) => (
-          <div
-            key={cmd.id}
-            className="p-2.5 rounded-xl bg-zinc-900/60 border border-white/[0.06] hover:border-white/15 transition-colors flex items-center justify-between gap-2"
-          >
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[12px] font-sans font-semibold text-zinc-200 truncate">
-                  {cmd.title}
-                </span>
-                {cmd.requiresRoot && (
-                  <span className="text-[10px] font-mono text-amber-400 shrink-0">· Root</span>
-                )}
-              </div>
-              <p className="text-[11px] text-zinc-500 font-mono truncate">{cmd.command}</p>
-            </div>
-            <motion.button
-              whileTap={{ scale: 0.94 }}
-              transition={SNAPPY_SPRING}
-              onClick={() => onRunCustomCommand(cmd.command, activeMode)}
-              className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/25 transition-colors shrink-0 flex items-center gap-1 text-[11px] font-sans font-medium cursor-pointer transform-gpu"
+        {filteredCommands.map((cmd) => {
+          const effectiveCmd =
+            activeMode === 'root' || !cmd.shizukuCommand ? cmd.command : cmd.shizukuCommand;
+          return (
+            <div
+              key={cmd.id}
+              className="p-2.5 rounded-xl bg-zinc-900/60 border border-white/[0.06] hover:border-white/15 transition-colors flex items-center justify-between gap-2"
             >
-              <Play className="w-3 h-3" />
-              <span>Ejecutar</span>
-            </motion.button>
-          </div>
-        ))}
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] font-sans font-semibold text-zinc-200 truncate">
+                    {cmd.title}
+                  </span>
+                  <span className="text-[10px] font-mono text-emerald-400/90 shrink-0">
+                    · {activeMode === 'root' ? 'Root' : 'Shizuku / Root'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-500 font-mono truncate">{effectiveCmd}</p>
+              </div>
+              <motion.button
+                whileTap={{ scale: 0.94 }}
+                transition={SNAPPY_SPRING}
+                onClick={() => onRunCustomCommand(effectiveCmd, activeMode)}
+                className="px-2.5 py-1.5 rounded-lg bg-blue-600/20 hover:bg-blue-600 text-blue-300 hover:text-white border border-blue-500/25 transition-colors shrink-0 flex items-center gap-1 text-[11px] font-sans font-medium cursor-pointer transform-gpu"
+              >
+                <Play className="w-3 h-3" />
+                <span>Ejecutar</span>
+              </motion.button>
+            </div>
+          );
+        })}
       </div>
 
       {/* Output Console Log */}

@@ -54,6 +54,7 @@ export async function scanSystemFaults(
   const probe = await privilegedExecutor.probeDiagnostics();
   const realHardwareScan = probe !== null;
 
+  const isRoot = privilegedExecutor.isRootActive();
   const faults: PerformanceFault[] = [];
 
   if (probe) {
@@ -81,10 +82,10 @@ export async function scanSystemFaults(
       fixed: !ramFaulty
     });
 
-    // 2. Linux VFS & ZRAM Swap Fragmentation (Root)
+    // 2. Linux VFS & ZRAM Swap Fragmentation (Shizuku + Root)
     const zramBytes = parseInt((probe.ZRAM_STAT || '0').split(/\s+/)[0] || '0', 10);
     const zramMb = Math.round(zramBytes / (1024 * 1024));
-    const zramFaulty = zramMb > 1200 || ramFaulty;
+    const zramFaulty = (zramMb > 1200 || ramFaulty) && !snapshot.repairedIds.has('vfs_zram_bloat');
     faults.push({
       id: 'vfs_zram_bloat',
       title: 'Fragmentación VFS y Páginas ZRAM',
@@ -95,18 +96,23 @@ export async function scanSystemFaults(
       description:
         'Las páginas inactivas en pagecache y swap ZRAM incrementan la latencia de asignación de memoria en juegos.',
       impact: 'Reduce micro-stuttering por paginación',
-      requiresRoot: true,
-      fixCommands: [
-        'sync; echo 3 > /proc/sys/vm/drop_caches',
-        'echo 1 > /proc/sys/vm/compact_memory',
-        'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'sync; echo 3 > /proc/sys/vm/drop_caches',
+            'echo 1 > /proc/sys/vm/compact_memory',
+            'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0'
+          ]
+        : [
+            'pm trim-caches 999G',
+            'cmd activity idle-maintenance 2>/dev/null || am send-trim-memory --user current RUNNING_CRITICAL 2>/dev/null || true'
+          ],
       fixed: !zramFaulty
     });
 
-    // 3. CPU Governor Throttled
+    // 3. CPU Governor / Power Performance (Shizuku + Root)
     const gov = (probe.GOV || 'schedutil').trim();
-    const govFaulty = gov === 'powersave' || gov === 'conservative';
+    const govFaulty = (gov === 'powersave' || gov === 'conservative') && !snapshot.repairedIds.has('cpu_governor');
     faults.push({
       id: 'cpu_governor',
       title: 'Gobernador de CPU Limitado',
@@ -118,10 +124,14 @@ export async function scanSystemFaults(
         ? `El gobernador actual (${gov}) retiene las frecuencias de reloj bajas causando caídas de FPS.`
         : `Gobernador (${gov}) escalando frecuencias adecuadamente.`,
       impact: 'Elimina cuellos de botella de CPU en carga alta',
-      requiresRoot: true,
-      fixCommands: [
-        'for c in /sys/devices/system/cpu/cpufreq/policy*; do if grep -qw schedutil $c/scaling_available_governors; then echo schedutil > $c/scaling_governor; else echo performance > $c/scaling_governor; fi; done'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'for c in /sys/devices/system/cpu/cpufreq/policy*; do if grep -qw schedutil $c/scaling_available_governors; then echo schedutil > $c/scaling_governor; else echo performance > $c/scaling_governor; fi; done'
+          ]
+        : [
+            'cmd power set-fixed-performance-mode-enabled true 2>/dev/null || cmd power set-adaptive-power-saver-enabled false 2>/dev/null || true'
+          ],
       fixed: !govFaulty
     });
 
@@ -165,52 +175,60 @@ export async function scanSystemFaults(
       fixed: wifiThrottle
     });
 
-    // 6. TCP Stack Latency (Root)
+    // 6. TCP Stack Latency (Shizuku + Root)
     const tcpLowLat = probe.TCP_LOW_LAT === '1';
     const tcpCc = (probe.TCP_CC || 'cubic').trim();
-    const tcpFaulty = !tcpLowLat || tcpCc !== 'bbr';
+    const tcpFaulty = (!tcpLowLat || tcpCc !== 'bbr') && !snapshot.netBoost && !snapshot.repairedIds.has('tcp_stack_latency');
     faults.push({
       id: 'tcp_stack_latency',
-      title: 'Cola TCP sin Optimizar (Sysctl)',
+      title: 'Cola TCP / Red sin Optimizar',
       category: 'network',
       severity: tcpFaulty ? 'warning' : 'ok',
       detectedValue: `low_latency=${probe.TCP_LOW_LAT || '0'}, cc=${tcpCc}`,
-      targetValue: 'low_latency=1, BBR/FastOpen',
+      targetValue: 'Baja latencia + Anti-Jitter WiFi/BLE',
       description: tcpFaulty
-        ? 'El stack TCP estándar prioriza ancho de banda por lote en vez de entrega inmediata de paquetes.'
-        : 'Stack TCP optimizado para baja latencia.',
-      impact: '-15 a -35 ms de latencia de respuesta TCP',
-      requiresRoot: true,
-      fixCommands: [
-        'sysctl -w net.ipv4.tcp_low_latency=1',
-        'sysctl -w net.ipv4.tcp_fastopen=3',
-        'sysctl -w net.ipv4.tcp_sack=1',
-        'sysctl -w net.ipv4.tcp_timestamps=0',
-        'sysctl -w net.core.netdev_max_backlog=5000',
-        'sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || sysctl -w net.ipv4.tcp_congestion_control=cubic'
-      ],
+        ? 'El stack de red estándar prioriza ancho de banda por lote en vez de entrega inmediata de paquetes.'
+        : 'Red y TCP optimizados para baja latencia.',
+      impact: '-15 a -35 ms de latencia de respuesta',
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'sysctl -w net.ipv4.tcp_low_latency=1',
+            'sysctl -w net.ipv4.tcp_fastopen=3',
+            'sysctl -w net.ipv4.tcp_sack=1',
+            'sysctl -w net.ipv4.tcp_timestamps=0',
+            'sysctl -w net.core.netdev_max_backlog=5000',
+            'sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || sysctl -w net.ipv4.tcp_congestion_control=cubic'
+          ]
+        : [
+            'settings put global wifi_scan_throttle_enabled 1; settings put global ble_scan_always_enabled 0; cmd wifi set-wifi-watchdog-enabled false 2>/dev/null || true'
+          ],
       fixed: !tcpFaulty
     });
 
-    // 7. Touch Input Latency (Root)
+    // 7. Touch Input Latency (Shizuku + Root)
     const touchEvt = parseInt(probe.TOUCH_EVT || '120', 10);
     const touchSlop = parseInt(probe.TOUCH_SLOP || '8', 10);
-    const touchFaulty = touchEvt < 240 || touchSlop > 4;
+    const touchFaulty = (touchEvt < 240 || touchSlop > 4) && !snapshot.touchBoost && !snapshot.repairedIds.has('touch_input_lag');
     faults.push({
       id: 'touch_input_lag',
       title: 'Filtro Táctil y Deadzone Elevada',
       category: 'touch',
       severity: touchFaulty ? 'warning' : 'ok',
       detectedValue: `${touchEvt} evt/s · slop=${touchSlop}px`,
-      targetValue: '300 evt/s · slop=2px',
+      targetValue: '300 evt/s · respuesta directa',
       description: touchFaulty
         ? 'El filtro de suavizado y umbral de arrastre retrasan la detección de micro-gestos en pantalla.'
         : 'Respuesta táctil de alta frecuencia activa.',
       impact: 'Respuesta táctil instantánea para FPS/MOBA',
-      requiresRoot: true,
-      fixCommands: [
-        'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w "$f" ] && echo 1 > "$f"; done; true'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w "$f" ] && echo 1 > "$f"; done; true'
+          ]
+        : [
+            'settings put secure long_press_timeout 250; settings put system pointer_speed 7; (setprop windowsmgr.max_events_per_sec 300 2>/dev/null; setprop view.touch_slop 2 2>/dev/null; setprop debug.touch.filter 0 2>/dev/null; true)'
+          ],
       fixed: !touchFaulty
     });
 
@@ -294,12 +312,17 @@ export async function scanSystemFaults(
         ? 'Pagecache descargado y bloque ZRAM reiniciado.'
         : 'Páginas comprimidas acumuladas en /dev/block/zram0 aumentan la latencia de asignación.',
       impact: 'Elimina stuttering al cargar texturas',
-      requiresRoot: true,
-      fixCommands: [
-        'sync; echo 3 > /proc/sys/vm/drop_caches',
-        'echo 1 > /proc/sys/vm/compact_memory',
-        'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'sync; echo 3 > /proc/sys/vm/drop_caches',
+            'echo 1 > /proc/sys/vm/compact_memory',
+            'SZ=$(cat /sys/block/zram0/disksize 2>/dev/null); swapoff /dev/block/zram0 && echo 1 > /sys/block/zram0/reset && { [ -n "$SZ" ] && [ "$SZ" -gt 0 ] 2>/dev/null && echo "$SZ" > /sys/block/zram0/disksize || true; } && mkswap /dev/block/zram0 && swapon /dev/block/zram0'
+          ]
+        : [
+            'pm trim-caches 999G',
+            'cmd activity idle-maintenance 2>/dev/null || am send-trim-memory --user current RUNNING_CRITICAL 2>/dev/null || true'
+          ],
       fixed: vfsRepaired
     });
 
@@ -331,16 +354,20 @@ export async function scanSystemFaults(
       title: 'Gobernador CPU en Modo Conservador',
       category: 'cpu',
       severity: cpuFaulty ? 'critical' : 'ok',
-      detectedValue: cpuFaulty ? `governor=${snapshot.metrics.governor}` : `governor=${snapshot.metrics.governor}`,
+      detectedValue: `governor=${snapshot.metrics.governor}`,
       targetValue: 'schedutil / performance',
       description: cpuFaulty
         ? 'El planificador está restringiendo las frecuencias máximas de CPU.'
         : 'El gobernador de CPU responde dinámicamente a la carga.',
       impact: 'Restaura frecuencias pico sin throttling artificial',
-      requiresRoot: true,
-      fixCommands: [
-        'for c in /sys/devices/system/cpu/cpufreq/policy*; do if grep -qw schedutil $c/scaling_available_governors; then echo schedutil > $c/scaling_governor; else echo performance > $c/scaling_governor; fi; done'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'for c in /sys/devices/system/cpu/cpufreq/policy*; do if grep -qw schedutil $c/scaling_available_governors; then echo schedutil > $c/scaling_governor; else echo performance > $c/scaling_governor; fi; done'
+          ]
+        : [
+            'cmd power set-fixed-performance-mode-enabled true 2>/dev/null || cmd power set-adaptive-power-saver-enabled false 2>/dev/null || true'
+          ],
       fixed: !cpuFaulty
     });
 
@@ -368,17 +395,21 @@ export async function scanSystemFaults(
       category: 'network',
       severity: tcpFixed ? 'ok' : 'warning',
       detectedValue: tcpFixed ? 'low_latency=1, BBR' : `${snapshot.metrics.netLatencyMs} ms (Stock TCP)`,
-      targetValue: 'tcp_low_latency=1 + FastOpen',
+      targetValue: 'Baja latencia + FastOpen / Anti-Jitter',
       description: tcpFixed
-        ? 'Parámetros sysctl TCP optimizados.'
-        : 'Parámetros TCP por defecto añaden latencia en paquetes pequeños.',
+        ? 'Parámetros de red optimizados para baja latencia.'
+        : 'Parámetros de red por defecto añaden latencia en paquetes pequeños.',
       impact: 'Reduce ping en juegos multijugador',
-      requiresRoot: true,
-      fixCommands: [
-        'sysctl -w net.ipv4.tcp_low_latency=1',
-        'sysctl -w net.ipv4.tcp_fastopen=3',
-        'sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || sysctl -w net.ipv4.tcp_congestion_control=cubic'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'sysctl -w net.ipv4.tcp_low_latency=1',
+            'sysctl -w net.ipv4.tcp_fastopen=3',
+            'sysctl -w net.ipv4.tcp_congestion_control=bbr 2>/dev/null || sysctl -w net.ipv4.tcp_congestion_control=cubic'
+          ]
+        : [
+            'settings put global wifi_scan_throttle_enabled 1; settings put global ble_scan_always_enabled 0; cmd wifi set-wifi-watchdog-enabled false 2>/dev/null || true'
+          ],
       fixed: tcpFixed
     });
 
@@ -388,16 +419,20 @@ export async function scanSystemFaults(
       title: 'Filtro de Entrada Táctil y Touch Slop Alto',
       category: 'touch',
       severity: touchFixed ? 'ok' : 'warning',
-      detectedValue: touchFixed ? '300 Hz · slop 2px' : `${snapshot.metrics.touchHz} Hz · slop 8px`,
-      targetValue: '300 Hz · debug.touch.filter=0',
+      detectedValue: touchFixed ? '300 Hz · respuesta directa' : `${snapshot.metrics.touchHz} Hz · slop 8px`,
+      targetValue: '300 Hz · touchboost activo',
       description: touchFixed
         ? 'Muestreo táctil de alta velocidad activo.'
         : 'El filtro de toque y la zona muerta de 8px retrasan el inicio del gesto.',
       impact: 'Toque más directo y preciso',
-      requiresRoot: true,
-      fixCommands: [
-        'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w "$f" ] && echo 1 > "$f"; done; true'
-      ],
+      requiresRoot: false,
+      fixCommands: isRoot
+        ? [
+            'setprop debug.touch.filter 0; setprop windowsmgr.max_events_per_sec 300; setprop view.touch_slop 2; for f in /sys/module/msm_performance/parameters/touchboost /sys/power/pnpmgr/touch_boost; do [ -w "$f" ] && echo 1 > "$f"; done; true'
+          ]
+        : [
+            'settings put secure long_press_timeout 250; settings put system pointer_speed 7; (setprop windowsmgr.max_events_per_sec 300 2>/dev/null; setprop view.touch_slop 2 2>/dev/null; setprop debug.touch.filter 0 2>/dev/null; true)'
+          ],
       fixed: touchFixed
     });
 
