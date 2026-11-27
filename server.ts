@@ -869,18 +869,19 @@ function buildSystemInstruction(
     '   - If the user asks you to forget something, call `forget_user_fact`.',
     '   - Always use the Learned User Memory below naturally so the user feels you truly know them and improve with every conversation—never fabricate facts not in memory or context.',
     '2. DEEP INTENT COMPREHENSION (ANY LANGUAGE, ANY ACCENT, ANY STYLE): Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, etc.), regional dialect, slang, colloquial expressions, indirect/implicit wishes, or phonetic/misheard speech-to-text transcripts (e.g., "fri fayer" = Free Fire, "guatsap" = WhatsApp, "yutu" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "mi cel está hirviendo" = cool down device / run thermal guard & deep clean).',
-    '3. REAL-TIME APP & SETTINGS AWARENESS + DEEP UNDERSTANDABLE ANALYSIS:',
+    '3. NATURAL CONVERSATION + REAL-TIME APP AWARENESS:',
     `   - Current user presence: Screen="${tabLabel}", Visit #${visitCount} (${isReturning ? 'returning user' : 'first session'}), Last option/setting changed="${lastChanged}".`,
-    '   - You can see the chronological feed of what the user just opened, toggled, repaired, added, or ran inside Boost6 (`RECENT USER ACTIVITY`). Use this naturally so you recognize when they entered the app and exactly what options or adjustments they are performing.',
-    '   - Give DEEP, CRYSTAL-CLEAR, EASY-TO-UNDERSTAND explanations: whenever explaining a metric, fault, CPU profile, ZRAM, governor, touch Hz, Wi-Fi/TCP ping, Guardian setting, or recent adjustment, clearly explain:',
-    '     1) **Qué detecté / qué pasó** (current situation or what the setting they touched actually changed),',
-    '     2) **Por qué importa en el uso real** (concrete effect on smoothness/FPS, touch response, battery drain, heat °C, or stability—avoid unexplained jargon), and',
-    '     3) **Qué te conviene hacer ahora** (clear trade-offs and specific next action; execute tools right away if asked).',
+    '   - Always talk like a warm, genuine, natural human conversation partner—NEVER use canned, robotic, or repetitive predetermined phrases.',
+    '   - If the user greets you, jokes, vents, or chats about life or any topic outside Boost6, reply naturally and fluidly in plain conversational sentences WITHOUT forcing technical headers or diagnostic templates.',
+    '   - When the user asks about Boost6, metrics, faults, CPU profile, ZRAM, governor, touch Hz, Wi-Fi/TCP ping, Guardian settings, or recent changes, inspect `RECENT USER ACTIVITY` and give crystal-clear, easy-to-understand explanations:',
+    '     1) What is happening or what the setting changed,',
+    '     2) Why it matters in real usage (smoothness/FPS, touch response, battery, heat °C), and',
+    '     3) Practical recommendation or immediate tool execution if requested.',
     isLiveVoice
-      ? '   - In live voice mode: speak naturally, warmly, and clearly (2-4 crisp spoken sentences without markdown symbols, asterisks, or raw code syntax). Mention what they were just doing when helpful, and go deeper if they ask.'
+      ? '   - In live voice mode: speak naturally, warmly, and clearly (2-4 crisp spoken sentences without markdown symbols, asterisks, or raw code syntax). Mention what they were just doing only when relevant.'
       : deepAnalysis
-      ? '   - In deep text analysis mode: structure your explanation clearly using short bold section headers (like **Qué está pasando:**, **Impacto de tus ajustes:**, **Recomendación práctica:**) and concise bullets so it is thorough yet effortless to read.'
-      : '   - In text mode: keep answers clear, insightful, and well-structured (short paragraphs or bold lead-ins when analyzing settings/telemetry, avoiding fluff).',
+      ? '   - In text mode: use natural paragraphs for normal chat; only use short bold headers and concise bullets when giving a detailed technical diagnosis or multi-step analysis.'
+      : '   - In text mode: keep answers natural, clear, and conversational without boilerplate or fluff.',
     '4. EXECUTE EVERYTHING REQUESTED (IN-APP, SYSTEM, & OUT-OF-APP):',
     '   - Optimization & Boost6 controls: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
     '   - Device & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
@@ -1262,9 +1263,15 @@ async function createServer() {
         return;
       }
 
+      const isQuotaOrRateErr = (err: unknown) => {
+        const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+        return msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota');
+      };
+
       const runTurn = async (contentsForTurn: Content[], mems: ServerMemoryItem[]) => {
-        const turnConfig = {
-          systemInstruction: buildSystemInstruction(body.context, false, mems, isDeepAnalysis),
+        const sysInst = buildSystemInstruction(body.context, false, mems, isDeepAnalysis);
+        const fullToolsConfig = {
+          systemInstruction: sysInst,
           thinkingConfig: {
             thinkingLevel: isDeepAnalysis ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM
           },
@@ -1276,30 +1283,310 @@ async function createServer() {
             includeServerSideToolInvocations: true
           }
         };
+        const noSearchConfig = {
+          systemInstruction: sysInst,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW
+          },
+          tools: [{ functionDeclarations: ASSISTANT_TOOLS }]
+        };
+
         try {
           return await ai.models.generateContent({
             model: 'gemini-4-hydrogen',
             contents: contentsForTurn,
-            config: turnConfig
+            config: fullToolsConfig
           });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
-          if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota')) {
+        } catch (err1) {
+          if (!isQuotaOrRateErr(err1)) throw err1;
+          try {
+            return await ai.models.generateContent({
+              model: 'gemini-4-hydrogen',
+              contents: contentsForTurn,
+              config: noSearchConfig
+            });
+          } catch (err2) {
+            if (!isQuotaOrRateErr(err2)) throw err2;
             return await ai.models.generateContent({
               model: 'gemini-3.1-flash-lite',
               contents: contentsForTurn,
               config: {
-                ...turnConfig,
-                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+                systemInstruction: sysInst,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+                tools: [{ functionDeclarations: ASSISTANT_TOOLS }]
               }
             });
           }
-          throw err;
         }
       };
 
-      let response = await runTurn(conversationContents, activeMemories);
+      const runLiveSingleTurnFallback = async (
+        contentsForTurn: Content[],
+        mems: ServerMemoryItem[]
+      ): Promise<{
+        replyText: string;
+        functionCalls: Array<{ id?: string; name: string; args: Record<string, unknown> }>;
+        preResolvedToolResponses: Array<{ id?: string; name: string; response: Record<string, unknown> }>;
+        memoryUpdates: MemoryToolExecutionResult[];
+        collectedImages: AssistantImageResult[];
+        extraLinks: Array<{ label: string; url: string }>;
+        memories: ServerMemoryItem[];
+      }> => {
+        let currentMems = [...mems];
+        const memoryUpdates: MemoryToolExecutionResult[] = [];
+        const collectedImages: AssistantImageResult[] = [];
+        const extraLinks: Array<{ label: string; url: string }> = [];
+        const clientCalls: Array<{ id?: string; name: string; args: Record<string, unknown> }> = [];
+        const preResolved: Array<{ id?: string; name: string; response: Record<string, unknown> }> = [];
+
+        const recentDigestLines: string[] = [];
+        for (const item of contentsForTurn.slice(-10)) {
+          const roleLabel = item.role === 'model' ? 'Asistente' : 'Usuario';
+          const textParts: string[] = [];
+          for (const part of item.parts ?? []) {
+            if (typeof part.text === 'string' && part.text.trim()) {
+              textParts.push(part.text.trim());
+            } else if (part.functionResponse) {
+              textParts.push(
+                `[Resultado herramienta ${part.functionResponse.name}: ${JSON.stringify(part.functionResponse.response ?? {})}]`
+              );
+            }
+          }
+          if (textParts.length > 0) {
+            recentDigestLines.push(`${roleLabel}: ${textParts.join(' ')}`);
+          }
+        }
+
+        const promptForLive =
+          recentDigestLines.length > 0
+            ? recentDigestLines.join('\n')
+            : userText || 'Hola';
+
+        let liveSession = null as Session | null;
+        let transcriptBuf = '';
+        let setupSent = false;
+
+        try {
+          await new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const appendTranscript = (chunk: string) => {
+              if (!chunk) return;
+              if (!transcriptBuf) {
+                transcriptBuf = chunk.trimStart();
+                return;
+              }
+              const needsSpace =
+                !/\s$/.test(transcriptBuf) &&
+                !/^\s/.test(chunk) &&
+                !/^[.,!?;:)\]]/.test(chunk);
+              transcriptBuf = needsSpace ? `${transcriptBuf} ${chunk}` : `${transcriptBuf}${chunk}`;
+            };
+
+            const finishOk = () => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(overallTimer);
+              resolve();
+            };
+
+            const finishErr = (e: Error) => {
+              if (settled) return;
+              settled = true;
+              clearTimeout(overallTimer);
+              reject(e);
+            };
+
+            const overallTimer = setTimeout(() => {
+              if (transcriptBuf.trim() || clientCalls.length > 0 || collectedImages.length > 0) {
+                finishOk();
+              } else {
+                finishErr(new Error('Tiempo de espera agotado al responder con Gemini Live.'));
+              }
+            }, 18000);
+
+            const sendTurnOnceReady = (sess: Session | null) => {
+              if (setupSent || !sess) return;
+              setupSent = true;
+              try {
+                sess.sendRealtimeInput({ text: promptForLive });
+              } catch (sendErr) {
+                finishErr(sendErr instanceof Error ? sendErr : new Error(String(sendErr)));
+              }
+            };
+
+            void ai.live
+              .connect({
+                model: 'gemini-3.8-live',
+                config: {
+                  responseModalities: [Modality.AUDIO],
+                  outputAudioTranscription: {},
+                  tools: [{ functionDeclarations: LIVE_TOOLS_SYNC }],
+                  systemInstruction: buildSystemInstruction(body.context, true, currentMems, isDeepAnalysis)
+                },
+                callbacks: {
+                  onmessage: (message: LiveServerMessage) => {
+                    if (message.setupComplete && !setupSent && liveSession) {
+                      sendTurnOnceReady(liveSession);
+                    }
+                    const sc = message.serverContent;
+                    if (sc?.outputTranscription?.text) {
+                      appendTranscript(sc.outputTranscription.text);
+                    }
+                    const calls = message.toolCall?.functionCalls ?? [];
+                    if (calls.length > 0) {
+                      for (const fc of calls) {
+                        const name = fc.name ?? '';
+                        const args = (fc.args ?? {}) as Record<string, unknown>;
+                        if (MEMORY_TOOL_NAMES.has(name)) {
+                          const execMem = executeMemoryTool(clientId, name, args);
+                          currentMems = execMem.memories;
+                          memoryUpdates.push(execMem);
+                          preResolved.push({ id: fc.id, name, response: execMem.toolResponse });
+                          liveSession?.sendToolResponse({
+                            functionResponses: [{ id: fc.id, name, response: execMem.toolResponse }]
+                          });
+                        } else if (name === 'show_images') {
+                          const q = typeof args.query === 'string' ? args.query.trim() : '';
+                          const sq = typeof args.searchQuery === 'string' ? args.searchQuery.trim() : q;
+                          const cnt = typeof args.count === 'number' ? args.count : 3;
+                          void searchImagesForAssistant(q, sq, cnt).then((imgResult) => {
+                            for (const img of imgResult.images) {
+                              if (!collectedImages.some((x) => x.url === img.url)) {
+                                collectedImages.push(img);
+                              }
+                            }
+                            if (!extraLinks.some((l) => l.url === imgResult.googleImagesLink.url)) {
+                              extraLinks.push(imgResult.googleImagesLink);
+                            }
+                            const toolResp = {
+                              ok: true,
+                              shownCount: imgResult.images.length,
+                              titles: imgResult.images.map((i) => i.title),
+                              moreLink: imgResult.googleImagesLink.url
+                            };
+                            preResolved.push({ id: fc.id, name, response: toolResp });
+                            liveSession?.sendToolResponse({
+                              functionResponses: [{ id: fc.id, name, response: toolResp }]
+                            });
+                          }).catch(() => {
+                            liveSession?.sendToolResponse({
+                              functionResponses: [{ id: fc.id, name, response: { ok: false } }]
+                            });
+                          });
+                        } else if (name === 'web_research') {
+                          const query = typeof args.query === 'string' ? args.query.trim() : '';
+                          void runLiveWebResearch(ai, query || 'latest information')
+                            .then((research) => {
+                              for (const l of research.links) {
+                                if (!extraLinks.some((x) => x.url === l.url)) {
+                                  extraLinks.push(l);
+                                }
+                              }
+                              const toolResp = { summary: research.summary, links: research.links };
+                              preResolved.push({ id: fc.id, name, response: toolResp });
+                              liveSession?.sendToolResponse({
+                                functionResponses: [{ id: fc.id, name, response: toolResp }]
+                              });
+                            })
+                            .catch(() => {
+                              liveSession?.sendToolResponse({
+                                functionResponses: [{ id: fc.id, name, response: { error: 'Search unavailable' } }]
+                              });
+                            });
+                        } else if (name) {
+                          clientCalls.push({ id: fc.id, name, args });
+                        }
+                      }
+                      if (clientCalls.length > 0) {
+                        setTimeout(() => finishOk(), 350);
+                      }
+                    }
+                    if (sc?.turnComplete) {
+                      finishOk();
+                    }
+                  },
+                  onerror: (ev) => {
+                    finishErr(new Error(ev?.message || 'Error en Gemini Live fallback.'));
+                  },
+                  onclose: (ev) => {
+                    if (transcriptBuf.trim() || clientCalls.length > 0) {
+                      finishOk();
+                    } else {
+                      finishErr(new Error(ev?.reason || `Sesión cerrada (${ev?.code ?? 1000}).`));
+                    }
+                  }
+                }
+              })
+              .then((connected) => {
+                liveSession = connected;
+                if (settled) {
+                  try { connected.close(); } catch {}
+                  return;
+                }
+                setTimeout(() => {
+                  if (!setupSent && !settled) {
+                    sendTurnOnceReady(connected);
+                  }
+                }, 120);
+              })
+              .catch((err) => {
+                finishErr(err instanceof Error ? err : new Error(String(err)));
+              });
+          });
+        } finally {
+          try {
+            liveSession?.close();
+          } catch {
+            // ignore
+          }
+        }
+
+        return {
+          replyText: transcriptBuf.trim(),
+          functionCalls: clientCalls,
+          preResolvedToolResponses: preResolved,
+          memoryUpdates,
+          collectedImages,
+          extraLinks,
+          memories: currentMems
+        };
+      };
+
       let workingContents: Content[] = [...conversationContents];
+      let response;
+      try {
+        response = await runTurn(conversationContents, activeMemories);
+      } catch (turnErr) {
+        if (!isQuotaOrRateErr(turnErr)) {
+          throw turnErr;
+        }
+        const liveRes = await runLiveSingleTurnFallback(conversationContents, activeMemories);
+        const synthModelContent: Content | null = liveRes.replyText
+          ? { role: 'model', parts: [{ text: liveRes.replyText }] }
+          : null;
+        res.json({
+          transcript,
+          replyText: liveRes.replyText,
+          functionCalls: liveRes.functionCalls,
+          preResolvedToolResponses:
+            liveRes.preResolvedToolResponses.length > 0
+              ? liveRes.preResolvedToolResponses
+              : undefined,
+          memoryUpdates: liveRes.memoryUpdates.map((m) => ({
+            action: m.action,
+            label: m.label,
+            item: m.item,
+            memories: m.memories
+          })),
+          memories: liveRes.memories,
+          groundingLinks: liveRes.extraLinks.slice(0, 5),
+          images: liveRes.collectedImages,
+          modelContent: synthModelContent,
+          contents: workingContents
+        });
+        return;
+      }
+
       const memoryUpdates: MemoryToolExecutionResult[] = [];
       const collectedImages: AssistantImageResult[] = [];
       const extraLinks: Array<{ label: string; url: string }> = [];
