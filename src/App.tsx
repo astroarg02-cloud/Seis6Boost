@@ -855,7 +855,7 @@ export default function App() {
       recordActivity('app_enter', entrySummary, {
         detail: `Salud ${healthScore}% · ${pendingFaultsCount} fallas pendientes · Perfil ${profile}`,
         markAsSetting: false,
-        insightDurationMs: 10500,
+        insightDurationMs: 14000,
         insight: {
           title: visitMeta.isReturningVisit ? 'De vuelta en Boost6' : 'Bienvenido a Boost6',
           summary: `${devName} · Salud ${healthScore}% y ${pendingFaultsCount} fallas por revisar.`,
@@ -1064,10 +1064,21 @@ export default function App() {
     }
 
     if (targetAppsSig !== prev.targetAppsSig) {
-      const enabledCount = targetApps.filter((a) => a.enabled).length;
+      const enabledApps = targetApps.filter((a) => a.enabled);
+      const boostCount = enabledApps.filter((a) => a.mode === 'boost').length;
+      const ecoCount = enabledApps.filter((a) => a.mode === 'eco').length;
       recordActivity(
         'app_rule',
-        `Lista de Apps en 2º Plano actualizada (${enabledCount} activas)`
+        `Apps en 2º Plano actualizadas (${enabledApps.length} activas · ${boostCount} Boost, ${ecoCount} Eco)`,
+        {
+          insight: {
+            title: 'Reglas de Apps actualizadas',
+            summary: `${enabledApps.length} app(s) activas (${boostCount} Boost, ${ecoCount} Eco).`,
+            actionLabel: 'Analizar apps',
+            prompt:
+              'Acabo de modificar mis Apps en 2º Plano. Analiza mis reglas Boost y Eco actuales y explícame cómo afectan la RAM, batería y fluidez de esas apps.'
+          }
+        }
       );
     }
 

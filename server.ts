@@ -1254,7 +1254,9 @@ async function createServer() {
       const runTurn = async (contentsForTurn: Content[], mems: ServerMemoryItem[]) => {
         const turnConfig = {
           systemInstruction: buildSystemInstruction(body.context, false, mems, isDeepAnalysis),
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          thinkingConfig: {
+            thinkingLevel: isDeepAnalysis ? ThinkingLevel.HIGH : ThinkingLevel.MEDIUM
+          },
           tools: [
             { googleSearch: {} },
             { functionDeclarations: ASSISTANT_TOOLS }
