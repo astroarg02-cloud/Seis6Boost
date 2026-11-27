@@ -94,14 +94,20 @@ export class LiveVoiceSession {
     if (this.closed) return;
     this.callbacks.onStateChange('connecting');
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        channelCount: 1
-      }
-    });
+    let stream: MediaStream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1
+        }
+      });
+    } catch {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    }
+
     if (this.closed) {
       stream.getTracks().forEach((t) => t.stop());
       return;
@@ -112,15 +118,42 @@ export class LiveVoiceSession {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-    this.inputCtx = new AudioCtxCtor({ sampleRate: 16000 });
-    this.outputCtx = new AudioCtxCtor({ sampleRate: 24000 });
+    try {
+      this.inputCtx = new AudioCtxCtor({ sampleRate: 16000 });
+    } catch {
+      this.inputCtx = new AudioCtxCtor();
+    }
+    try {
+      this.outputCtx = new AudioCtxCtor({ sampleRate: 24000 });
+    } catch {
+      this.outputCtx = new AudioCtxCtor();
+    }
     if (this.inputCtx.state === 'suspended') await this.inputCtx.resume();
     if (this.outputCtx.state === 'suspended') await this.outputCtx.resume();
+
+    try {
+      const healthRes = await fetch('/api/health');
+      if (healthRes.ok) {
+        const health = (await healthRes.json()) as { hasGeminiKey?: boolean };
+        if (health.hasGeminiKey === false) {
+          this.callbacks.onError(
+            'Falta configurar GEMINI_API_KEY en Settings > Secrets para conectar En vivo.'
+          );
+          this.close();
+          return;
+        }
+      }
+    } catch {
+      // Proceed to WebSocket attempt even if health check was intercepted
+    }
+
+    if (this.closed) return;
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProtocol}//${window.location.host}/ws/live`;
     const ws = new WebSocket(wsUrl);
     this.ws = ws;
+    let receivedReady = false;
 
     ws.onopen = () => {
       if (this.closed) return;
@@ -155,6 +188,7 @@ export class LiveVoiceSession {
 
         switch (msg.type) {
           case 'ready':
+            receivedReady = true;
             this.callbacks.onStateChange('listening');
             break;
           case 'input_transcript':
@@ -224,7 +258,11 @@ export class LiveVoiceSession {
 
     ws.onerror = () => {
       if (!this.closed) {
-        this.callbacks.onError('No se pudo mantener la conexión WebSocket de voz en tiempo real.');
+        this.callbacks.onError(
+          receivedReady
+            ? 'Se interrumpió la conexión WebSocket de voz en tiempo real.'
+            : 'No se pudo establecer la conexión WebSocket con /ws/live.'
+        );
       }
     };
 

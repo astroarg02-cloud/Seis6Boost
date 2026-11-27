@@ -1169,7 +1169,23 @@ async function createServer() {
     }
   });
 
-  const wss = new WebSocketServer({ server: httpServer, path: '/ws/live' });
+  const wss = new WebSocketServer({ noServer: true });
+
+  httpServer.on('upgrade', (request, socket, head) => {
+    try {
+      const host = request.headers.host || 'localhost';
+      const url = new URL(request.url || '/', `http://${host}`);
+      if (url.pathname === '/ws/live' || url.pathname === '/ws/live/') {
+        wss.handleUpgrade(request, socket, head, (ws) => {
+          wss.emit('connection', ws, request);
+        });
+      } else {
+        socket.destroy();
+      }
+    } catch {
+      socket.destroy();
+    }
+  });
 
   wss.on('connection', (clientWs: WebSocket) => {
     const ai = getGeminiClient();
@@ -1192,6 +1208,10 @@ async function createServer() {
     let liveClientId = 'default';
     const pendingAudioBeforeReady: string[] = [];
 
+    clientWs.on('error', () => {
+      isClosed = true;
+    });
+
     const safeSend = (payload: Record<string, unknown>) => {
       if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
         clientWs.send(JSON.stringify(payload));
@@ -1210,27 +1230,42 @@ async function createServer() {
       const initialMemories = getClientMemories(liveClientId, clientMemoriesSnapshot);
       const safeVoice = ALLOWED_VOICES.has(voiceName) ? voiceName : 'Kore';
 
-      try {
-        const liveSession = await ai.live.connect({
-          model: 'gemini-3.8-live-extended-thinking',
-          config: {
-            responseModalities: [Modality.AUDIO],
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW
-            },
-            speechConfig: {
-              voiceConfig: {
-                prebuiltVoiceConfig: { voiceName: safeVoice }
-              }
-            },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            tools: [{ functionDeclarations: LIVE_TOOLS }],
-            systemInstruction: buildSystemInstruction(context, true, initialMemories)
+      const openModelSession = async (useExtendedThinking: boolean) => {
+        const modelName = useExtendedThinking
+          ? 'gemini-3.8-live-extended-thinking'
+          : 'gemini-3.8-live';
+
+        const config: Record<string, unknown> = {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: safeVoice }
+            }
           },
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
+          tools: [
+            {
+              functionDeclarations: useExtendedThinking
+                ? LIVE_TOOLS
+                : [...ASSISTANT_TOOLS, { ...LIVE_WEB_RESEARCH_TOOL, behavior: undefined }]
+            }
+          ],
+          systemInstruction: buildSystemInstruction(context, true, initialMemories)
+        };
+
+        if (useExtendedThinking) {
+          config.thinkingConfig = {
+            thinkingLevel: ThinkingLevel.LOW
+          };
+        }
+
+        return ai.live.connect({
+          model: modelName,
+          config: config as Parameters<typeof ai.live.connect>[0]['config'],
           callbacks: {
             onopen: () => {
-              safeSend({ type: 'ready' });
+              // Session object resolves cleanly right after connect resolves
             },
             onmessage: (message: LiveServerMessage) => {
               const sc = message.serverContent;
@@ -1341,6 +1376,16 @@ async function createServer() {
             }
           }
         });
+      };
+
+      try {
+        let liveSession: Session;
+        try {
+          liveSession = await openModelSession(true);
+        } catch {
+          if (isClosed) return;
+          liveSession = await openModelSession(false);
+        }
 
         if (isClosed) {
           try {
@@ -1453,7 +1498,7 @@ async function createServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa'
     });
     app.use(vite.middlewares);
