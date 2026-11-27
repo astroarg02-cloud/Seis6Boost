@@ -25,7 +25,8 @@ import {
   AssistantVoiceName,
   VoiceActionBadge,
   VoiceChatMessage,
-  VoiceExternalLink
+  VoiceExternalLink,
+  VoiceImageAttachment
 } from '../types/voiceAssistant';
 import {
   deleteMemoryRemote,
@@ -129,6 +130,9 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   const [liveAssistantDraft, setLiveAssistantDraft] = useState('');
   const [livePendingBadges, setLivePendingBadges] = useState<VoiceActionBadge[]>([]);
   const [livePendingLinks, setLivePendingLinks] = useState<VoiceExternalLink[]>([]);
+  const [livePendingImages, setLivePendingImages] = useState<VoiceImageAttachment[]>([]);
+  const [previewImage, setPreviewImage] = useState<VoiceImageAttachment | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, boolean>>({});
 
   const feedEndRef = useRef<HTMLDivElement | null>(null);
   const liveSessionRef = useRef<LiveVoiceSession | null>(null);
@@ -136,6 +140,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
   const liveAssistantDraftRef = useRef('');
   const liveBadgesRef = useRef<VoiceActionBadge[]>([]);
   const liveLinksRef = useRef<VoiceExternalLink[]>([]);
+  const liveImagesRef = useRef<VoiceImageAttachment[]>([]);
   const executeFnRef = useRef(executeFunctionCall);
   executeFnRef.current = executeFunctionCall;
   const getContextRef = useRef(getContextSnapshot);
@@ -173,7 +178,7 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
 
   useEffect(() => {
     feedEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, liveUserDraft, liveAssistantDraft, livePendingBadges]);
+  }, [messages, liveUserDraft, liveAssistantDraft, livePendingBadges, livePendingImages]);
 
   const commitLiveUserDraft = useCallback(() => {
     const txt = liveUserDraftRef.current.trim();
@@ -195,24 +200,28 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     const txt = liveAssistantDraftRef.current.trim();
     const badges = [...liveBadgesRef.current];
     const links = [...liveLinksRef.current];
-    if (!txt && badges.length === 0 && links.length === 0) return;
+    const images = [...liveImagesRef.current];
+    if (!txt && badges.length === 0 && links.length === 0 && images.length === 0) return;
 
     liveAssistantDraftRef.current = '';
     liveBadgesRef.current = [];
     liveLinksRef.current = [];
+    liveImagesRef.current = [];
     setLiveAssistantDraft('');
     setLivePendingBadges([]);
     setLivePendingLinks([]);
+    setLivePendingImages([]);
 
     setMessages((prev) => [
       ...prev,
       {
         id: `la-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
         role: 'assistant',
-        text: txt || 'Acción ejecutada en tiempo real.',
+        text: txt || (images.length > 0 ? 'Aquí tienes las imágenes encontradas:' : 'Acción ejecutada en tiempo real.'),
         timestamp: nowTimeStr(),
         actions: badges.length > 0 ? badges : undefined,
-        externalLinks: links.length > 0 ? links : undefined
+        externalLinks: links.length > 0 ? links : undefined,
+        images: images.length > 0 ? images : undefined
       }
     ]);
   }, []);
@@ -247,18 +256,18 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     stopPlayback();
     setMicError(null);
 
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setMicError('Tu navegador no permite acceso al micrófono para conversar en vivo.');
-      return;
-    }
-
     const session = new LiveVoiceSession({
       onStateChange: (nextState) => {
         setLiveState(nextState);
         setIsSpeaking(nextState === 'speaking');
       },
       onInputTranscript: (delta) => {
-        if (liveAssistantDraftRef.current.trim() || liveBadgesRef.current.length > 0) {
+        if (
+          liveAssistantDraftRef.current.trim() ||
+          liveBadgesRef.current.length > 0 ||
+          liveLinksRef.current.length > 0 ||
+          liveImagesRef.current.length > 0
+        ) {
           commitLiveAssistantDraft();
         }
         const merged = appendTranscriptFragment(liveUserDraftRef.current, delta);
@@ -325,6 +334,17 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
           }
         }
         setLivePendingLinks([...liveLinksRef.current]);
+      },
+      onImages: (imgs) => {
+        if (liveUserDraftRef.current.trim()) {
+          commitLiveUserDraft();
+        }
+        for (const img of imgs) {
+          if (img?.url && !liveImagesRef.current.some((x) => x.url === img.url)) {
+            liveImagesRef.current = [...liveImagesRef.current, img];
+          }
+        }
+        setLivePendingImages([...liveImagesRef.current]);
       },
       onMemoryUpdated: (ev) => {
         applyServerMemories(ev.memories);
@@ -406,10 +426,12 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
     liveAssistantDraftRef.current = '';
     liveBadgesRef.current = [];
     liveLinksRef.current = [];
+    liveImagesRef.current = [];
     setLiveUserDraft('');
     setLiveAssistantDraft('');
     setLivePendingBadges([]);
     setLivePendingLinks([]);
+    setLivePendingImages([]);
     setMessages([
       {
         id: `welcome-${Date.now()}`,
@@ -725,6 +747,52 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                       </div>
                     )}
 
+                    {msg.images &&
+                      msg.images.some((img) => !failedImageUrls[img.url]) && (
+                        <div
+                          className={`mt-2.5 grid gap-2 ${
+                            msg.images.filter((img) => !failedImageUrls[img.url]).length === 1
+                              ? 'grid-cols-1'
+                              : 'grid-cols-2'
+                          }`}
+                        >
+                          {msg.images
+                            .filter((img) => !failedImageUrls[img.url])
+                            .map((img) => (
+                              <button
+                                key={img.id || img.url}
+                                type="button"
+                                onClick={() => setPreviewImage(img)}
+                                className="group relative overflow-hidden rounded-xl border border-white/15 bg-black/45 aspect-[4/3] w-full text-left cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              >
+                                <img
+                                  src={img.thumbnailUrl || img.url}
+                                  alt={img.title}
+                                  loading="lazy"
+                                  referrerPolicy="no-referrer"
+                                  onError={() =>
+                                    setFailedImageUrls((prev) => ({
+                                      ...prev,
+                                      [img.url]: true
+                                    }))
+                                  }
+                                  className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                />
+                                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 py-1.5">
+                                  <p className="text-[10.5px] font-medium text-white line-clamp-1">
+                                    {img.title}
+                                  </p>
+                                  {img.provider && (
+                                    <span className="text-[9px] font-mono text-zinc-300 uppercase">
+                                      {img.provider}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            ))}
+                        </div>
+                      )}
+
                     {msg.externalLinks && msg.externalLinks.length > 0 && (
                       <div className="mt-2 space-y-1.5">
                         {msg.externalLinks.map((link, idx) => (
@@ -758,10 +826,52 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
               )}
 
               {/* Real-time streaming assistant draft */}
-              {(liveAssistantDraft || livePendingBadges.length > 0 || livePendingLinks.length > 0) && (
+              {(liveAssistantDraft ||
+                livePendingBadges.length > 0 ||
+                livePendingLinks.length > 0 ||
+                livePendingImages.length > 0) && (
                 <div className="flex flex-col items-start">
                   <div className="max-w-[88%] rounded-2xl rounded-bl-md px-3.5 py-2.5 text-[13px] leading-relaxed bg-[#171A22] border border-emerald-500/35 text-zinc-100">
                     {liveAssistantDraft && <p>{liveAssistantDraft}</p>}
+                    {livePendingImages.some((img) => !failedImageUrls[img.url]) && (
+                      <div
+                        className={`mt-2.5 grid gap-2 ${
+                          livePendingImages.filter((img) => !failedImageUrls[img.url]).length === 1
+                            ? 'grid-cols-1'
+                            : 'grid-cols-2'
+                        }`}
+                      >
+                        {livePendingImages
+                          .filter((img) => !failedImageUrls[img.url])
+                          .map((img) => (
+                            <button
+                              key={img.id || img.url}
+                              type="button"
+                              onClick={() => setPreviewImage(img)}
+                              className="group relative overflow-hidden rounded-xl border border-white/15 bg-black/45 aspect-[4/3] w-full text-left cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            >
+                              <img
+                                src={img.thumbnailUrl || img.url}
+                                alt={img.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={() =>
+                                  setFailedImageUrls((prev) => ({
+                                    ...prev,
+                                    [img.url]: true
+                                  }))
+                                }
+                                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                              />
+                              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 py-1.5">
+                                <p className="text-[10.5px] font-medium text-white line-clamp-1">
+                                  {img.title}
+                                </p>
+                              </div>
+                            </button>
+                          ))}
+                      </div>
+                    )}
                     {livePendingBadges.length > 0 && (
                       <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap gap-1.5">
                         {livePendingBadges.map((act) => (
@@ -795,7 +905,10 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 </div>
               )}
 
-              {liveActive && !liveUserDraft && !liveAssistantDraft && (
+              {liveActive &&
+                !liveUserDraft &&
+                !liveAssistantDraft &&
+                livePendingImages.length === 0 && (
                 <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-[12px] text-emerald-200 flex items-center gap-2.5">
                   <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping shrink-0" />
                   <span className="flex-1">
@@ -901,6 +1014,69 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
                 </motion.button>
               )}
             </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Image Preview Lightbox */}
+      <AnimatePresence>
+        {previewImage && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.94, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.94, opacity: 0 }}
+              transition={FAST_EASE}
+              onClick={(e) => e.stopPropagation()}
+              className="relative max-w-2xl w-full rounded-3xl bg-[#11151E] border border-white/15 p-3.5 shadow-2xl flex flex-col gap-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-white truncate">
+                    {previewImage.title}
+                  </p>
+                  {previewImage.provider && (
+                    <p className="text-[10.5px] font-mono text-zinc-400 uppercase">
+                      {previewImage.provider}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={previewImage.sourceUrl || previewImage.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-[12px] font-semibold text-white transition-colors"
+                  >
+                    <span>Abrir original</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewImage(null)}
+                    aria-label="Cerrar imagen"
+                    className="p-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="relative rounded-2xl overflow-hidden bg-black/60 border border-white/10 flex items-center justify-center max-h-[72vh]">
+                <img
+                  src={previewImage.url}
+                  alt={previewImage.title}
+                  referrerPolicy="no-referrer"
+                  className="max-h-[70vh] w-auto max-w-full object-contain"
+                />
+              </div>
+            </motion.div>
           </motion.div>
         )}
       </AnimatePresence>

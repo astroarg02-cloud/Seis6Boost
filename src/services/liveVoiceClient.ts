@@ -5,7 +5,8 @@ import {
   AssistantMemoryItem,
   AssistantVoiceName,
   MemoryUpdateEvent,
-  VoiceExternalLink
+  VoiceExternalLink,
+  VoiceImageAttachment
 } from '../types/voiceAssistant';
 
 export type LiveSessionState = 'connecting' | 'listening' | 'thinking' | 'speaking' | 'closed';
@@ -18,6 +19,7 @@ export interface LiveVoiceCallbacks {
   onTurnComplete: () => void;
   onToolCalls: (calls: AssistantFunctionCall[]) => void;
   onGroundingLinks: (links: VoiceExternalLink[]) => void;
+  onImages?: (images: VoiceImageAttachment[]) => void;
   onMemoryUpdated: (event: MemoryUpdateEvent) => void;
   onWarning?: (message: string) => void;
   onError: (message: string) => void;
@@ -236,6 +238,7 @@ export class LiveVoiceSession {
           message?: string;
           calls?: AssistantFunctionCall[];
           links?: VoiceExternalLink[];
+          images?: VoiceImageAttachment[];
           action?: MemoryUpdateEvent['action'];
           label?: string;
           item?: AssistantMemoryItem;
@@ -291,6 +294,11 @@ export class LiveVoiceSession {
           case 'grounding_links':
             if (Array.isArray(msg.links) && msg.links.length > 0) {
               this.callbacks.onGroundingLinks(msg.links);
+            }
+            break;
+          case 'images':
+            if (Array.isArray(msg.images) && msg.images.length > 0) {
+              this.callbacks.onImages?.(msg.images);
             }
             break;
           case 'memory_updated':
@@ -440,6 +448,14 @@ export class LiveVoiceSession {
     }
     this.stopOutputPlayback();
     this.ws.send(JSON.stringify({ type: 'text', text: text.trim() }));
+    return true;
+  }
+
+  sendContextUpdate(context: AssistantContextSnapshot, reason?: string): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify({ type: 'context_update', context, reason }));
     return true;
   }
 

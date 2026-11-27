@@ -68,6 +68,7 @@ export async function requestAssistantTurn(payload: {
   alternatives?: string[];
   audioBase64?: string;
   audioMimeType?: string;
+  deepAnalysis?: boolean;
   contents: unknown[];
   functionResponses?: AssistantFunctionResponseItem[];
   context: AssistantContextSnapshot;
@@ -96,6 +97,7 @@ export async function requestAssistantTurn(payload: {
     memoryUpdates: Array.isArray(data.memoryUpdates) ? data.memoryUpdates : undefined,
     memories: Array.isArray(data.memories) ? data.memories : undefined,
     groundingLinks: Array.isArray(data.groundingLinks) ? data.groundingLinks : [],
+    images: Array.isArray(data.images) ? data.images : [],
     modelContent: data.modelContent ?? null,
     contents: Array.isArray(data.contents) ? data.contents : []
   };

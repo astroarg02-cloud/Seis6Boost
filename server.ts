@@ -738,6 +738,30 @@ const ASSISTANT_TOOLS: FunctionDeclaration[] = [
         }
       }
     }
+  },
+  {
+    name: 'show_images',
+    description:
+      'Busca y muestra imágenes reales de alta calidad sobre cualquier tema, objeto, persona, personaje, anime, videojuego, animal, auto, paisaje, fondo de pantalla, logo o concepto que el usuario pida ver o recibir. Úsalo SIEMPRE que el usuario pida una imagen, foto, dibujo, ilustración, wallpaper, portada o ver cómo es algo.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: 'Descripción del tema tal como lo pidió el usuario.'
+        },
+        searchQuery: {
+          type: Type.STRING,
+          description:
+            'Términos de búsqueda concisos y precisos en inglés (o nombre propio exacto) para obtener las mejores imágenes visuales (ej. "cyberpunk neon city", "golden retriever puppy", "Son Goku Dragon Ball").'
+        },
+        count: {
+          type: Type.NUMBER,
+          description: 'Cantidad de imágenes a mostrar (entre 1 y 4, por defecto 3).'
+        }
+      },
+      required: ['query', 'searchQuery']
+    }
   }
 ];
 
@@ -773,12 +797,58 @@ const LIVE_TOOLS_SYNC: FunctionDeclaration[] = [
   LIVE_WEB_RESEARCH_TOOL_SYNC
 ];
 
+function formatContextOverview(context: Record<string, unknown> | undefined): {
+  rawJson: string;
+  activityDigest: string;
+} {
+  if (!context || typeof context !== 'object') {
+    return { rawJson: '{}', activityDigest: '- Sin actividad previa registrada aún.' };
+  }
+
+  const rawActivity = Array.isArray(context.recentActivity) ? context.recentActivity : [];
+  const activityLines = rawActivity
+    .slice(0, 14)
+    .map((ev) => {
+      if (!ev || typeof ev !== 'object') return null;
+      const rec = ev as Record<string, unknown>;
+      const ts = typeof rec.timestamp === 'string' ? rec.timestamp : '';
+      const screen = typeof rec.screen === 'string' ? rec.screen : '';
+      const summary = typeof rec.summary === 'string' ? rec.summary : '';
+      const detail = typeof rec.detail === 'string' && rec.detail ? ` (${rec.detail})` : '';
+      if (!summary) return null;
+      return `- [${ts}] (${screen}) ${summary}${detail}`;
+    })
+    .filter((x): x is string => x !== null);
+
+  return {
+    rawJson: JSON.stringify(context),
+    activityDigest:
+      activityLines.length > 0
+        ? activityLines.join('\n')
+        : '- El usuario acaba de entrar a la app.'
+  };
+}
+
 function buildSystemInstruction(
   context: Record<string, unknown> | undefined,
   isLiveVoice = false,
-  memories: ServerMemoryItem[] = []
+  memories: ServerMemoryItem[] = [],
+  deepAnalysis = false
 ): string {
-  const safeContext = context ? JSON.stringify(context) : '{}';
+  const { rawJson: safeContext, activityDigest } = formatContextOverview(context);
+  const tabLabel =
+    typeof context?.activeTabLabel === 'string' && context.activeTabLabel
+      ? context.activeTabLabel
+      : typeof context?.activeTab === 'string'
+      ? context.activeTab
+      : 'Dashboard';
+  const lastChanged =
+    typeof context?.lastChangedSetting === 'string' && context.lastChangedSetting
+      ? context.lastChangedSetting
+      : 'Ningún ajuste cambiado manualmente en esta sesión aún.';
+  const isReturning = context?.isReturningVisit === true;
+  const visitCount = typeof context?.visitCount === 'number' ? context.visitCount : 1;
+
   const memoryLines =
     memories.length > 0
       ? memories
@@ -791,7 +861,7 @@ function buildSystemInstruction(
       : '- (Sin datos previos guardados aún; empieza a aprender activamente desde esta conversación)';
 
   return [
-    'You are Boost6 Voice AI, a deeply intelligent, adaptive, real-time conversational & universal voice assistant built into Boost6 (Optimizer by Seis6 Team).',
+    'You are Boost6 Voice AI, a deeply intelligent, adaptive, real-time conversational & analytical assistant embedded across the entire Boost6 application (Android Optimizer by Seis6 Team).',
     'Core comprehension, memory & continuous-learning rules:',
     '1. CONTINUOUS REAL-TIME LEARNING & SPECIFIC MEMORY: As you converse with the user, continuously notice and remember specific personal facts, names, goals, habits, device quirks, custom slang, and feedback:',
     '   - Whenever the user states a specific detail worth remembering (name, nickname, favorite apps/games, routines, notes, numbers/details they ask to retain, pets, context), IMMEDIATELY call `remember_user_fact` with a clean snake_case `key` so it persists forever.',
@@ -799,15 +869,27 @@ function buildSystemInstruction(
     '   - If the user asks you to forget something, call `forget_user_fact`.',
     '   - Always use the Learned User Memory below naturally so the user feels you truly know them and improve with every conversation—never fabricate facts not in memory or context.',
     '2. DEEP INTENT COMPREHENSION (ANY LANGUAGE, ANY ACCENT, ANY STYLE): Understand the user in ANY human language (Spanish, English, Portuguese, French, German, Italian, Arabic, Japanese, Korean, Chinese, Hindi, Russian, etc.), regional dialect, slang, colloquial expressions, indirect/implicit wishes, or phonetic/misheard speech-to-text transcripts (e.g., "fri fayer" = Free Fire, "guatsap" = WhatsApp, "yutu" = YouTube, "calof duti" = Call of Duty, "pabgi" = PUBG, "espotifai" = Spotify, "mi cel está hirviendo" = cool down device / run thermal guard & deep clean).',
-    '3. NATURAL REAL-TIME CONVERSATION: Talk naturally like a sharp, warm, attentive human companion in a live conversation. Always reply in the exact language and tone the user uses (unless learned preference says otherwise).',
+    '3. REAL-TIME APP & SETTINGS AWARENESS + DEEP UNDERSTANDABLE ANALYSIS:',
+    `   - Current user presence: Screen="${tabLabel}", Visit #${visitCount} (${isReturning ? 'returning user' : 'first session'}), Last option/setting changed="${lastChanged}".`,
+    '   - You can see the chronological feed of what the user just opened, toggled, repaired, added, or ran inside Boost6 (`RECENT USER ACTIVITY`). Use this naturally so you recognize when they entered the app and exactly what options or adjustments they are performing.',
+    '   - Give DEEP, CRYSTAL-CLEAR, EASY-TO-UNDERSTAND explanations: whenever explaining a metric, fault, CPU profile, ZRAM, governor, touch Hz, Wi-Fi/TCP ping, Guardian setting, or recent adjustment, clearly explain:',
+    '     1) **Qué detecté / qué pasó** (current situation or what the setting they touched actually changed),',
+    '     2) **Por qué importa en el uso real** (concrete effect on smoothness/FPS, touch response, battery drain, heat °C, or stability—avoid unexplained jargon), and',
+    '     3) **Qué te conviene hacer ahora** (clear trade-offs and specific next action; execute tools right away if asked).',
     isLiveVoice
-      ? '   - In live voice mode: speak naturally, conversationally, and concisely (1-3 crisp spoken sentences without markdown bullets, asterisks, or raw code syntax unless reading something specific). When saving/learning a memory silently, keep the conversation smooth.'
-      : '   - Keep replies concise, natural, and conversational (2-3 sentences max, avoid heavy markdown unless requested).',
+      ? '   - In live voice mode: speak naturally, warmly, and clearly (2-4 crisp spoken sentences without markdown symbols, asterisks, or raw code syntax). Mention what they were just doing when helpful, and go deeper if they ask.'
+      : deepAnalysis
+      ? '   - In deep text analysis mode: structure your explanation clearly using short bold section headers (like **Qué está pasando:**, **Impacto de tus ajustes:**, **Recomendación práctica:**) and concise bullets so it is thorough yet effortless to read.'
+      : '   - In text mode: keep answers clear, insightful, and well-structured (short paragraphs or bold lead-ins when analyzing settings/telemetry, avoiding fluff).',
     '4. EXECUTE EVERYTHING REQUESTED (IN-APP, SYSTEM, & OUT-OF-APP):',
     '   - Optimization & Boost6 controls: add/manage/optimize any app or game (`add_background_app`, `manage_background_app`), clean RAM/caches (`run_deep_clean`), switch CPU profiles (`set_cpu_profile`), toggle network/touch boost (`toggle_network_boost`, `toggle_touch_boost`), reset ZRAM (`reset_zram`), scan/repair faults (`scan_and_repair_faults`), configure 24/7 Guardian (`configure_guardian_service`), navigate views (`navigate_app_ui`), inspect telemetry (`get_system_status`), manage Shizuku/Root/WebUSB (`authorize_privilege_or_usb`).',
     '   - Device & out-of-app Android actions: execute shell/ADB commands (`execute_device_shell_command`), launch ANY app (`open_external_action` with `launch_android_app`), play/search music or videos (`play_media`), open maps/directions (`open_maps`), search web (`search_web`), open any website (`open_url`), prepare WhatsApp message (`whatsapp_message`), toggle flashlight, adjust volume, open settings, set timers/alarms, dial numbers, compose emails, copy generated text/code/translations to clipboard, or share text (`device_and_productivity_action`).',
     '   - Live knowledge & reasoning: answer any question, use Google Search / `web_research` for live facts/weather/news/sports, brainstorm ideas, translate, tutor, write messages/emails/code, or chat naturally.',
+    '   - Visual images on demand: whenever the user asks for images, photos, pictures, wallpapers, illustrations, or to see anything (`dame una imagen de...`, `muéstrame fotos de...`, `show me...`), IMMEDIATELY call `show_images` with a clear `query` and precise `searchQuery` so real images appear directly in the chat.',
     '5. PROACTIVE MULTI-STEP EXECUTION: If one user desire implies multiple steps, execute ALL helpful tools together immediately.',
+    '',
+    'RECENT USER ACTIVITY & SETTING CHANGES IN BOOST6:',
+    activityDigest,
     '',
     'LEARNED USER MEMORY & BEHAVIORAL ADAPTATIONS (USE & UPDATE IN REAL TIME):',
     memoryLines,
@@ -852,6 +934,173 @@ async function runLiveWebResearch(
   };
 }
 
+interface AssistantImageResult {
+  id: string;
+  url: string;
+  thumbnailUrl?: string;
+  title: string;
+  sourceUrl?: string;
+  provider: string;
+}
+
+function isSupportedImageUrl(url: string): boolean {
+  if (!url.startsWith('https://')) return false;
+  const lower = url.toLowerCase().split('?')[0] ?? '';
+  if (lower.endsWith('.svg') || lower.endsWith('.pdf') || lower.endsWith('.ogv') || lower.endsWith('.webm') || lower.endsWith('.ogg')) {
+    return false;
+  }
+  return true;
+}
+
+async function fetchJsonWithTimeout(url: string, timeoutMs = 4500): Promise<Record<string, unknown> | null> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: {
+        'User-Agent': 'Boost6App/1.0 (https://github.com/astroarg02-cloud/Seis6Boost)'
+      }
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as unknown;
+    return data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function searchImagesForAssistant(
+  rawQuery: string,
+  rawSearchQuery?: string,
+  requestedCount = 3
+): Promise<{
+  images: AssistantImageResult[];
+  googleImagesLink: { label: string; url: string };
+}> {
+  const userQuery = rawQuery.trim() || rawSearchQuery?.trim() || 'abstract art';
+  const engQuery = rawSearchQuery?.trim() || userQuery;
+  const limit = Math.max(1, Math.min(4, Math.round(requestedCount || 3)));
+  const encEng = encodeURIComponent(engQuery);
+  const encUser = encodeURIComponent(userQuery);
+
+  const openverseUrl = `https://api.openverse.org/v1/images/?q=${encEng}&page_size=6`;
+  const commonsUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encEng}&gsrlimit=6&prop=imageinfo&iiprop=url|mime&iiurlwidth=900&format=json`;
+  const wikiEnUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encEng}&gsrlimit=4&prop=pageimages&piprop=thumbnail|original&pithumbsize=900&format=json`;
+  const wikiEsUrl = `https://es.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encUser}&gsrlimit=4&prop=pageimages&piprop=thumbnail|original&pithumbsize=900&format=json`;
+
+  const [openverseData, commonsData, wikiEnData, wikiEsData] = await Promise.all([
+    fetchJsonWithTimeout(openverseUrl),
+    fetchJsonWithTimeout(commonsUrl),
+    fetchJsonWithTimeout(wikiEnUrl),
+    engQuery.toLowerCase() !== userQuery.toLowerCase()
+      ? fetchJsonWithTimeout(wikiEsUrl)
+      : Promise.resolve(null)
+  ]);
+
+  const collected: AssistantImageResult[] = [];
+  const seenUrls = new Set<string>();
+
+  const pushImage = (item: Omit<AssistantImageResult, 'id'>) => {
+    const normUrl = item.url.trim();
+    if (!isSupportedImageUrl(normUrl) || seenUrls.has(normUrl)) return;
+    seenUrls.add(normUrl);
+    collected.push({
+      ...item,
+      id: `img_${Date.now().toString(36)}_${collected.length}_${Math.random().toString(36).slice(2, 5)}`
+    });
+  };
+
+  // 1. Wikipedia PageImages (high relevance for named subjects, people, places, games, anime)
+  for (const wikiData of [wikiEnData, wikiEsData]) {
+    const pages = (wikiData?.query as { pages?: Record<string, Record<string, unknown>> } | undefined)?.pages;
+    if (pages && typeof pages === 'object') {
+      const sorted = Object.values(pages).sort(
+        (a, b) => (Number(a.index) || 99) - (Number(b.index) || 99)
+      );
+      for (const page of sorted) {
+        const thumb = (page.thumbnail as { source?: string } | undefined)?.source ?? '';
+        const orig = (page.original as { source?: string } | undefined)?.source ?? '';
+        const bestUrl = isSupportedImageUrl(thumb) ? thumb : orig;
+        if (bestUrl) {
+          pushImage({
+            url: bestUrl,
+            thumbnailUrl: isSupportedImageUrl(thumb) ? thumb : bestUrl,
+            title: typeof page.title === 'string' && page.title.trim() ? page.title.trim() : userQuery,
+            sourceUrl: bestUrl,
+            provider: 'Wikipedia'
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Openverse (broad creative photos, nature, animals, art, tech, wallpapers)
+  const ovResults = Array.isArray(openverseData?.results)
+    ? (openverseData.results as Array<Record<string, unknown>>)
+    : [];
+  for (const r of ovResults) {
+    const rawUrl = typeof r.url === 'string' ? r.url : '';
+    const rawThumb = typeof r.thumbnail === 'string' ? r.thumbnail : '';
+    const bestUrl = isSupportedImageUrl(rawUrl) ? rawUrl : rawThumb;
+    if (bestUrl) {
+      pushImage({
+        url: bestUrl,
+        thumbnailUrl: isSupportedImageUrl(rawThumb) ? rawThumb : bestUrl,
+        title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : userQuery,
+        sourceUrl:
+          typeof r.foreign_landing_url === 'string' && r.foreign_landing_url.startsWith('http')
+            ? r.foreign_landing_url
+            : bestUrl,
+        provider: typeof r.provider === 'string' && r.provider ? r.provider : 'Openverse'
+      });
+    }
+  }
+
+  // 3. Wikimedia Commons (general visual archive)
+  const commonsPages = (commonsData?.query as { pages?: Record<string, Record<string, unknown>> } | undefined)?.pages;
+  if (commonsPages && typeof commonsPages === 'object') {
+    const sorted = Object.values(commonsPages).sort(
+      (a, b) => (Number(a.index) || 99) - (Number(b.index) || 99)
+    );
+    for (const page of sorted) {
+      const infos = Array.isArray(page.imageinfo)
+        ? (page.imageinfo as Array<Record<string, unknown>>)
+        : [];
+      const info = infos[0];
+      if (!info) continue;
+      const mime = typeof info.mime === 'string' ? info.mime.toLowerCase() : '';
+      if (mime && !mime.startsWith('image/')) continue;
+      const thumbUrl = typeof info.thumburl === 'string' ? info.thumburl : '';
+      const rawUrl = typeof info.url === 'string' ? info.url : '';
+      const bestUrl = isSupportedImageUrl(thumbUrl) ? thumbUrl : rawUrl;
+      if (bestUrl) {
+        const cleanTitle =
+          typeof page.title === 'string'
+            ? page.title.replace(/^File:/i, '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ')
+            : userQuery;
+        pushImage({
+          url: bestUrl,
+          thumbnailUrl: isSupportedImageUrl(thumbUrl) ? thumbUrl : bestUrl,
+          title: cleanTitle || userQuery,
+          sourceUrl: typeof info.descriptionurl === 'string' ? info.descriptionurl : bestUrl,
+          provider: 'Wikimedia'
+        });
+      }
+    }
+  }
+
+  return {
+    images: collected.slice(0, limit),
+    googleImagesLink: {
+      label: `Ver más imágenes de "${userQuery}"`,
+      url: `https://www.google.com/search?tbm=isch&q=${encUser}`
+    }
+  };
+}
+
 async function createServer() {
   const app = express();
   const httpServer = http.createServer(app);
@@ -861,6 +1110,17 @@ async function createServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+  });
+
+  app.get('/api/assistant/images', async (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const countRaw = Number(req.query.count);
+    if (!q) {
+      res.status(400).json({ error: 'Parámetro q requerido.' });
+      return;
+    }
+    const result = await searchImagesForAssistant(q, q, Number.isFinite(countRaw) ? countRaw : 3);
+    res.json({ ok: true, images: result.images, googleImagesLink: result.googleImagesLink });
   });
 
   app.get('/api/assistant/memories', (req: Request, res: Response) => {
@@ -902,12 +1162,14 @@ async function createServer() {
         alternatives?: unknown;
         audioBase64?: unknown;
         audioMimeType?: unknown;
+        deepAnalysis?: unknown;
         contents?: unknown;
         functionResponses?: unknown;
         context?: Record<string, unknown>;
       };
 
       const clientId = sanitizeClientId(body.clientId);
+      const isDeepAnalysis = body.deepAnalysis === true;
       let activeMemories = getClientMemories(clientId, body.memories);
 
       const incomingContents: Content[] = Array.isArray(body.contents)
@@ -989,26 +1251,45 @@ async function createServer() {
         return;
       }
 
-      const runTurn = async (contentsForTurn: Content[], mems: ServerMemoryItem[]) =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: contentsForTurn,
-          config: {
-            systemInstruction: buildSystemInstruction(body.context, false, mems),
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-            tools: [
-              { googleSearch: {} },
-              { functionDeclarations: ASSISTANT_TOOLS }
-            ],
-            toolConfig: {
-              includeServerSideToolInvocations: true
-            }
+      const runTurn = async (contentsForTurn: Content[], mems: ServerMemoryItem[]) => {
+        const turnConfig = {
+          systemInstruction: buildSystemInstruction(body.context, false, mems, isDeepAnalysis),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          tools: [
+            { googleSearch: {} },
+            { functionDeclarations: ASSISTANT_TOOLS }
+          ],
+          toolConfig: {
+            includeServerSideToolInvocations: true
           }
-        });
+        };
+        try {
+          return await ai.models.generateContent({
+            model: 'gemini-4-hydrogen',
+            contents: contentsForTurn,
+            config: turnConfig
+          });
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+          if (msg.includes('429') || msg.includes('resource_exhausted') || msg.includes('quota')) {
+            return await ai.models.generateContent({
+              model: 'gemini-3.1-flash-lite',
+              contents: contentsForTurn,
+              config: {
+                ...turnConfig,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
+              }
+            });
+          }
+          throw err;
+        }
+      };
 
       let response = await runTurn(conversationContents, activeMemories);
       let workingContents: Content[] = [...conversationContents];
       const memoryUpdates: MemoryToolExecutionResult[] = [];
+      const collectedImages: AssistantImageResult[] = [];
+      const extraLinks: Array<{ label: string; url: string }> = [];
       let remainingClientCalls: Array<{
         id?: string;
         name: string;
@@ -1020,7 +1301,9 @@ async function createServer() {
         response: Record<string, unknown>;
       }> = [];
 
-      // Automatically resolve server-side memory/learning calls immediately (up to 2 rounds if pure memory)
+      const isServerTool = (name: string) => MEMORY_TOOL_NAMES.has(name) || name === 'show_images';
+
+      // Automatically resolve server-side memory/learning/image calls immediately (up to 2 rounds)
       for (let round = 0; round < 2; round += 1) {
         const modelContentRound = response.candidates?.[0]?.content ?? null;
         if (modelContentRound) {
@@ -1033,10 +1316,10 @@ async function createServer() {
           args: (fc.args ?? {}) as Record<string, unknown>
         }));
 
-        const memoryCalls = rawCalls.filter((c) => MEMORY_TOOL_NAMES.has(c.name));
-        const clientCalls = rawCalls.filter((c) => c.name && !MEMORY_TOOL_NAMES.has(c.name));
+        const serverCalls = rawCalls.filter((c) => isServerTool(c.name));
+        const clientCalls = rawCalls.filter((c) => c.name && !isServerTool(c.name));
 
-        if (memoryCalls.length === 0) {
+        if (serverCalls.length === 0) {
           remainingClientCalls = clientCalls;
           break;
         }
@@ -1046,15 +1329,40 @@ async function createServer() {
           name: string;
           response: Record<string, unknown>;
         }> = [];
-        for (const mc of memoryCalls) {
-          const execMem = executeMemoryTool(clientId, mc.name, mc.args);
-          activeMemories = execMem.memories;
-          memoryUpdates.push(execMem);
-          resolvedNow.push({
-            id: mc.id,
-            name: mc.name,
-            response: execMem.toolResponse
-          });
+        for (const sc of serverCalls) {
+          if (sc.name === 'show_images') {
+            const q = typeof sc.args.query === 'string' ? sc.args.query : '';
+            const sq = typeof sc.args.searchQuery === 'string' ? sc.args.searchQuery : q;
+            const cnt = typeof sc.args.count === 'number' ? sc.args.count : 3;
+            const imgResult = await searchImagesForAssistant(q, sq, cnt);
+            for (const img of imgResult.images) {
+              if (!collectedImages.some((x) => x.url === img.url)) {
+                collectedImages.push(img);
+              }
+            }
+            if (!extraLinks.some((l) => l.url === imgResult.googleImagesLink.url)) {
+              extraLinks.push(imgResult.googleImagesLink);
+            }
+            resolvedNow.push({
+              id: sc.id,
+              name: sc.name,
+              response: {
+                ok: true,
+                shownCount: imgResult.images.length,
+                titles: imgResult.images.map((i) => i.title),
+                moreLink: imgResult.googleImagesLink.url
+              }
+            });
+          } else {
+            const execMem = executeMemoryTool(clientId, sc.name, sc.args);
+            activeMemories = execMem.memories;
+            memoryUpdates.push(execMem);
+            resolvedNow.push({
+              id: sc.id,
+              name: sc.name,
+              response: execMem.toolResponse
+            });
+          }
         }
 
         if (clientCalls.length > 0) {
@@ -1063,7 +1371,7 @@ async function createServer() {
           break;
         }
 
-        // Only memory tools were called: immediately continue turn so user receives final natural reply
+        // Only server tools were called: immediately continue turn so user receives final natural reply
         workingContents = [
           ...workingContents,
           {
@@ -1096,7 +1404,8 @@ async function createServer() {
           return null;
         })
         .filter((x): x is { label: string; url: string } => x !== null)
-        .slice(0, 4);
+        .concat(extraLinks)
+        .slice(0, 5);
 
       res.json({
         transcript,
@@ -1112,6 +1421,7 @@ async function createServer() {
         })),
         memories: activeMemories,
         groundingLinks,
+        images: collectedImages,
         modelContent,
         contents: workingContents
       });
@@ -1407,6 +1717,52 @@ async function createServer() {
                             )
                           ]
                         });
+                      } else if (name === 'show_images') {
+                        const q = typeof args.query === 'string' ? args.query.trim() : '';
+                        const sq =
+                          typeof args.searchQuery === 'string' ? args.searchQuery.trim() : q;
+                        const cnt = typeof args.count === 'number' ? args.count : 3;
+                        void (async () => {
+                          try {
+                            const imgResult = await searchImagesForAssistant(q, sq, cnt);
+                            if (imgResult.images.length > 0) {
+                              safeSend({ type: 'images', images: imgResult.images });
+                            }
+                            safeSend({
+                              type: 'grounding_links',
+                              links: [imgResult.googleImagesLink]
+                            });
+                            (session ?? candidateSession)?.sendToolResponse({
+                              functionResponses: [
+                                formatFunctionResponse(
+                                  fc.id,
+                                  'show_images',
+                                  {
+                                    ok: true,
+                                    shownCount: imgResult.images.length,
+                                    titles: imgResult.images.map((i) => i.title),
+                                    moreLink: imgResult.googleImagesLink.url
+                                  },
+                                  useExtendedThinking
+                                )
+                              ]
+                            });
+                          } catch (err) {
+                            (session ?? candidateSession)?.sendToolResponse({
+                              functionResponses: [
+                                formatFunctionResponse(
+                                  fc.id,
+                                  'show_images',
+                                  {
+                                    ok: false,
+                                    error: err instanceof Error ? err.message : 'Image search error'
+                                  },
+                                  useExtendedThinking
+                                )
+                              ]
+                            });
+                          }
+                        })();
                       } else if (name === 'web_research') {
                         const query = typeof args.query === 'string' ? args.query.trim() : '';
                         void (async () => {
@@ -1418,7 +1774,7 @@ async function createServer() {
                             if (research.links.length > 0) {
                               safeSend({ type: 'grounding_links', links: research.links });
                             }
-                            session?.sendToolResponse({
+                            (session ?? candidateSession)?.sendToolResponse({
                               functionResponses: [
                                 formatFunctionResponse(
                                   fc.id,
@@ -1429,7 +1785,7 @@ async function createServer() {
                               ]
                             });
                           } catch (err) {
-                            session?.sendToolResponse({
+                            (session ?? candidateSession)?.sendToolResponse({
                               functionResponses: [
                                 formatFunctionResponse(
                                   fc.id,
@@ -1515,13 +1871,13 @@ async function createServer() {
       try {
         let liveSession: Session;
         try {
-          liveSession = await openModelSession(true, 'v1beta');
-          sessionUsesExtendedThinking = true;
+          liveSession = await openModelSession(false, 'v1beta');
+          sessionUsesExtendedThinking = false;
         } catch {
           if (isClosed) return;
           try {
-            liveSession = await openModelSession(false, 'v1beta');
-            sessionUsesExtendedThinking = false;
+            liveSession = await openModelSession(true, 'v1beta');
+            sessionUsesExtendedThinking = true;
           } catch {
             if (isClosed) return;
             liveSession = await openModelSession(false, 'v1alpha');
@@ -1570,6 +1926,7 @@ async function createServer() {
           memories?: unknown;
           voiceName?: string;
           context?: Record<string, unknown>;
+          reason?: string;
           data?: string;
           text?: string;
           responses?: Array<{
@@ -1587,6 +1944,43 @@ async function createServer() {
             msg.clientId,
             msg.memories
           );
+          return;
+        }
+
+        if (msg.type === 'context_update' && msg.context && session) {
+          try {
+            const tabLabel =
+              typeof msg.context.activeTabLabel === 'string'
+                ? msg.context.activeTabLabel
+                : typeof msg.context.activeTab === 'string'
+                ? msg.context.activeTab
+                : 'Dashboard';
+            const reason =
+              typeof msg.reason === 'string' && msg.reason.trim()
+                ? msg.reason.trim()
+                : typeof msg.context.lastChangedSetting === 'string'
+                ? msg.context.lastChangedSetting
+                : `Navegó a ${tabLabel}`;
+            const metricsSummary =
+              msg.context.metrics && typeof msg.context.metrics === 'object'
+                ? JSON.stringify(msg.context.metrics)
+                : '';
+            session.sendClientContent({
+              turns: [
+                {
+                  role: 'user',
+                  parts: [
+                    {
+                      text: `[CONTEXTO EN VIVO ACTUALIZADO - NO RESPONDAS HASTA QUE EL USUARIO HABLE] Pantalla: ${tabLabel}. Evento: ${reason}. Perfil: ${String(msg.context.profile || '')}. Salud: ${String(msg.context.healthScore || '')}%. Fallas pendientes: ${String(msg.context.pendingFaultsCount ?? '')}. Métricas: ${metricsSummary}`
+                    }
+                  ]
+                }
+              ],
+              turnComplete: false
+            });
+          } catch {
+            // Ignore silent context sync errors
+          }
           return;
         }
 

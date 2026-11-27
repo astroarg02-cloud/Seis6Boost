@@ -50,6 +50,15 @@ export interface VoiceExternalLink {
   url: string;
 }
 
+export interface VoiceImageAttachment {
+  id: string;
+  url: string;
+  thumbnailUrl?: string;
+  title: string;
+  sourceUrl?: string;
+  provider?: string;
+}
+
 export interface VoiceChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -57,12 +66,46 @@ export interface VoiceChatMessage {
   timestamp: string;
   actions?: VoiceActionBadge[];
   externalLinks?: VoiceExternalLink[];
+  images?: VoiceImageAttachment[];
   isError?: boolean;
+}
+
+export type AssistantActivityKind =
+  | 'app_enter'
+  | 'navigation'
+  | 'setting_change'
+  | 'optimization'
+  | 'diagnostic'
+  | 'app_rule'
+  | 'permission'
+  | 'command';
+
+export interface AssistantActivityEvent {
+  id: string;
+  timestamp: string;
+  kind: AssistantActivityKind;
+  screen: string;
+  summary: string;
+  detail?: string;
+}
+
+export interface AssistantBubbleInsight {
+  id: string;
+  kind: AssistantActivityKind;
+  screenLabel: string;
+  title: string;
+  summary: string;
+  actionLabel: string;
+  prompt: string;
 }
 
 export interface AssistantContextSnapshot {
   activeTab: string;
+  activeTabLabel: string;
   isPhoneFrame: boolean;
+  sessionEnteredAt: string;
+  isReturningVisit: boolean;
+  visitCount: number;
   privMode: PrivMode;
   transport: TransportMode;
   device: {
@@ -84,8 +127,22 @@ export interface AssistantContextSnapshot {
   netBoost: boolean;
   touchBoost: boolean;
   serviceOn: boolean;
+  guardianConfig: {
+    autoFixFaults: boolean;
+    autoRamGuard: boolean;
+    autoThermalGuard: boolean;
+    notifyOptimizations: boolean;
+  };
+  guardianStats: {
+    fixesCount: number;
+    ramFreedTotalMb: number;
+    thermalDropsCount: number;
+    lastAction: string;
+  };
   healthScore: number;
   pendingFaultsCount: number;
+  lastChangedSetting: string | null;
+  recentActivity: AssistantActivityEvent[];
   targetApps: Array<{
     label: string;
     packageName: string;
@@ -102,6 +159,7 @@ export interface AssistantTurnResponse {
   memoryUpdates?: MemoryUpdateEvent[];
   memories?: AssistantMemoryItem[];
   groundingLinks?: VoiceExternalLink[];
+  images?: VoiceImageAttachment[];
   modelContent: unknown;
   contents: unknown[];
 }

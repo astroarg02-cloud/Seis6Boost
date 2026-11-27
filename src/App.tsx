@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { HeaderNav, ActiveTab } from './components/HeaderNav';
 import { CUPERTINO_SPRING, FAST_EASE } from './components/MotionPrimitives';
@@ -44,12 +44,30 @@ import { optimizeSingleApp, resolveAndroidPackage } from './services/appOptimize
 import { COMMAND_DEFINITIONS, getAnimationCommand, getGovernorCommand } from './data/commands';
 import { ExecutedToolResult, VoiceAssistantPanel } from './components/VoiceAssistantPanel';
 import {
+  AssistantActivityEvent,
+  AssistantActivityKind,
+  AssistantBubbleInsight,
   AssistantContextSnapshot,
   AssistantFunctionCall,
   VoiceActionBadge,
   VoiceExternalLink
 } from './types/voiceAssistant';
 import { buildSafeExternalUrl } from './services/voiceAssistantClient';
+
+const TAB_LABELS: Record<ActiveTab, string> = {
+  dashboard: 'Panel Principal',
+  diagnostics: 'Diagnóstico de Fallas',
+  apps: 'Apps en 2º Plano',
+  terminal: 'Terminal Shell',
+  benchmark: 'Benchmark Táctil 300Hz',
+  code: 'Código Flutter APK',
+  guide: 'Guía de Instalación'
+};
+
+function formatClockNow(): string {
+  const d = new Date();
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
 
 const FALLBACK_DEVICE: DeviceInfo = {
   brand: 'Motorola',
@@ -119,13 +137,56 @@ export default function App() {
     return [];
   });
 
+  const [visitMeta] = useState(() => {
+    let count = 1;
+    let returning = false;
+    try {
+      const prev = Number(localStorage.getItem('boost6_visit_count') || '0');
+      returning = prev > 0;
+      count = prev + 1;
+      localStorage.setItem('boost6_visit_count', String(count));
+      localStorage.setItem('boost6_last_visit_at', new Date().toISOString());
+    } catch {
+      // Ignore storage errors
+    }
+    return {
+      visitCount: count,
+      isReturningVisit: returning,
+      enteredAt: formatClockNow()
+    };
+  });
+  const [activityFeed, setActivityFeed] = useState<AssistantActivityEvent[]>([]);
+  const [lastChangedSetting, setLastChangedSetting] = useState<string | null>(null);
+  const [bubbleInsight, setBubbleInsight] = useState<AssistantBubbleInsight | null>(null);
+  const [pendingAutoPrompt, setPendingAutoPrompt] = useState<string | null>(null);
+
   const metricsRef = useRef(metrics);
   metricsRef.current = metrics;
   const targetAppsRef = useRef(targetApps);
   targetAppsRef.current = targetApps;
+  const activityFeedRef = useRef<AssistantActivityEvent[]>(activityFeed);
+  activityFeedRef.current = activityFeed;
+  const lastChangedRef = useRef<string | null>(lastChangedSetting);
+  lastChangedRef.current = lastChangedSetting;
   const guardianBusyRef = useRef(false);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastNotifByCatRef = useRef<Record<string, number>>({});
+  const insightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const entryLoggedRef = useRef(false);
+  const prevTrackedRef = useRef<{
+    activeTab: ActiveTab;
+    isPhoneFrame: boolean;
+    profile: CpuProfile;
+    netBoost: boolean;
+    touchBoost: boolean;
+    serviceOn: boolean;
+    guardianConfig: BackgroundGuardianConfig;
+    privMode: PrivMode;
+    transport: PrivilegeState['transport'];
+    repairedCount: number;
+    targetAppsSig: string;
+    logsLen: number;
+  } | null>(null);
 
   useEffect(() => {
     try {
@@ -733,11 +794,410 @@ export default function App() {
     }
   };
 
+  const recordActivity = useCallback(
+    (
+      kind: AssistantActivityKind,
+      summary: string,
+      opts?: {
+        detail?: string;
+        screen?: string;
+        markAsSetting?: boolean;
+        insight?: Omit<AssistantBubbleInsight, 'id' | 'kind' | 'screenLabel'>;
+        insightDurationMs?: number;
+      }
+    ) => {
+      const screenLabel = opts?.screen ?? TAB_LABELS[activeTab];
+      const evt: AssistantActivityEvent = {
+        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: formatClockNow(),
+        kind,
+        screen: screenLabel,
+        summary,
+        detail: opts?.detail
+      };
+
+      setActivityFeed((prev) => {
+        const next = [evt, ...prev].slice(0, 20);
+        activityFeedRef.current = next;
+        return next;
+      });
+
+      if (opts?.markAsSetting !== false && kind !== 'app_enter' && kind !== 'navigation') {
+        setLastChangedSetting(summary);
+        lastChangedRef.current = summary;
+      }
+
+      if (opts?.insight) {
+        const card: AssistantBubbleInsight = {
+          id: evt.id,
+          kind,
+          screenLabel,
+          ...opts.insight
+        };
+        setBubbleInsight(card);
+        if (insightTimerRef.current) clearTimeout(insightTimerRef.current);
+        insightTimerRef.current = setTimeout(() => {
+          setBubbleInsight(null);
+        }, opts.insightDurationMs ?? 8500);
+      }
+    },
+    [activeTab]
+  );
+
+  // Detect entry into Boost6 once device & initial diagnostic summary are ready
+  useEffect(() => {
+    if (entryLoggedRef.current) return;
+    const t = setTimeout(() => {
+      if (entryLoggedRef.current) return;
+      entryLoggedRef.current = true;
+      const devName = device ? `${device.brand} ${device.model}` : 'tu dispositivo Android';
+      const entrySummary = `${visitMeta.isReturningVisit ? 'Regresaste a' : 'Entraste a'} Boost6 · ${devName}`;
+      recordActivity('app_enter', entrySummary, {
+        detail: `Salud ${healthScore}% · ${pendingFaultsCount} fallas pendientes · Perfil ${profile}`,
+        markAsSetting: false,
+        insightDurationMs: 10500,
+        insight: {
+          title: visitMeta.isReturningVisit ? 'De vuelta en Boost6' : 'Bienvenido a Boost6',
+          summary: `${devName} · Salud ${healthScore}% y ${pendingFaultsCount} fallas por revisar.`,
+          actionLabel: 'Analizar inicio',
+          prompt:
+            'Acabo de entrar a Boost6. Hazme un análisis profundo y fácil de entender del estado actual de mi dispositivo, las fallas pendientes y qué ajustes me conviene hacer primero.'
+        }
+      });
+    }, 850);
+    return () => clearTimeout(t);
+  }, [device, healthScore, pendingFaultsCount, profile, recordActivity, visitMeta.isReturningVisit]);
+
+  // Detect all user navigation and real-time setting/option adjustments across the whole app
+  useEffect(() => {
+    const targetAppsSig = targetApps
+      .map((a) => `${a.packageName}:${a.mode}:${a.enabled ? 1 : 0}`)
+      .join('|');
+
+    if (!prevTrackedRef.current) {
+      prevTrackedRef.current = {
+        activeTab,
+        isPhoneFrame,
+        profile,
+        netBoost,
+        touchBoost,
+        serviceOn,
+        guardianConfig: { ...guardianConfig },
+        privMode: privState.mode,
+        transport: privState.transport,
+        repairedCount: repairedIds.size,
+        targetAppsSig,
+        logsLen: logs.length
+      };
+      return;
+    }
+
+    const prev = prevTrackedRef.current;
+
+    if (prev.activeTab !== activeTab) {
+      const label = TAB_LABELS[activeTab];
+      const screenTips: Record<ActiveTab, { summary: string; prompt: string }> = {
+        dashboard: {
+          summary: `Salud ${healthScore}%, perfil ${profile.toUpperCase()} y ${metricsRef.current.availMb} MB RAM libres.`,
+          prompt: 'Estoy en el Panel Principal. Analiza a fondo mis métricas, perfil actual y qué ajustes me conviene activar o evitar.'
+        },
+        diagnostics: {
+          summary: `${pendingFaultsCount} falla(s) detectadas en el sistema.`,
+          prompt: 'Estoy en Diagnóstico de Fallas. Explícame de forma comprensible qué fallas tengo pendientes, cuáles afectan más el rendimiento y cuáles conviene reparar.'
+        },
+        apps: {
+          summary: `${targetApps.filter((a) => a.enabled).length} app(s) activas en optimización en 2º plano.`,
+          prompt: 'Estoy en Apps en 2º Plano. Analiza mi configuración de apps y explícame la diferencia entre modo Boost y modo Eco según mis juegos o apps.'
+        },
+        terminal: {
+          summary: `${logs.length} comando(s) registrados en consola.`,
+          prompt: 'Estoy en Terminal Shell. Analiza mis últimos comandos ejecutados y explícame qué impacto tienen en el sistema.'
+        },
+        benchmark: {
+          summary: `Muestreo táctil actual ${metricsRef.current.touchHz}Hz.`,
+          prompt: 'Estoy en Benchmark Táctil 300Hz. Explícame cómo interpretar mi latencia táctil y qué ajustes reducen el input lag.'
+        },
+        code: {
+          summary: 'Código fuente nativo Flutter APK.',
+          prompt: 'Estoy viendo el código Flutter del APK. Explícame cómo funciona su motor nativo y el asistente.'
+        },
+        guide: {
+          summary: 'Guía de conexión USB / Shizuku / Root.',
+          prompt: 'Estoy en la Guía de Instalación. Explícame paso a paso la forma más segura de conectar Shizuku o WebUSB en mi teléfono.'
+        }
+      };
+
+      recordActivity('navigation', `Entraste a ${label}`, {
+        markAsSetting: false,
+        insightDurationMs: 7500,
+        insight: {
+          title: label,
+          summary: screenTips[activeTab].summary,
+          actionLabel: 'Analizar sección',
+          prompt: screenTips[activeTab].prompt
+        }
+      });
+    }
+
+    if (prev.isPhoneFrame !== isPhoneFrame) {
+      recordActivity(
+        'setting_change',
+        `Modo de vista cambiado a ${isPhoneFrame ? 'Marco Móvil' : 'Vista Expandida'}`
+      );
+    }
+
+    if (prev.profile !== profile) {
+      const profileExplain: Record<CpuProfile, string> = {
+        saver: 'Modo Ahorro: baja frecuencias CPU y prioriza batería y temperatura fría.',
+        balanced: 'Modo Equilibrado (schedutil): balance dinámico entre fluidez y consumo.',
+        extreme: 'Modo Extremo: máxima respuesta de CPU y animaciones 0.25x, eleva consumo/calor.'
+      };
+      recordActivity('setting_change', `Perfil CPU cambiado de ${prev.profile.toUpperCase()} a ${profile.toUpperCase()}`, {
+        detail: profileExplain[profile],
+        insight: {
+          title: `Perfil ${profile.toUpperCase()} activado`,
+          summary: profileExplain[profile],
+          actionLabel: 'Explicar impacto',
+          prompt: `Acabo de cambiar el perfil de CPU de ${prev.profile} a ${profile}. Explícame en profundidad cómo cambia el rendimiento, batería, temperatura y cuándo conviene usarlo.`
+        }
+      });
+    }
+
+    if (prev.netBoost !== netBoost) {
+      recordActivity('setting_change', `Boost de Red Ping Bajo ${netBoost ? 'activado' : 'desactivado'}`, {
+        insight: {
+          title: netBoost ? 'Boost de Red activado' : 'Boost de Red desactivado',
+          summary: netBoost
+            ? `Latencia objetivo ${metricsRef.current.netLatencyMs}ms con reducción de escaneo WiFi.`
+            : 'Parámetros de red restaurados a valores stock.',
+          actionLabel: 'Analizar red',
+          prompt: `Acabo de ${netBoost ? 'activar' : 'desactivar'} el Boost de Red. Explícame exactamente qué ajustes aplica y cómo impacta mis juegos o navegación.`
+        }
+      });
+    }
+
+    if (prev.touchBoost !== touchBoost) {
+      recordActivity('setting_change', `Boost Táctil 300Hz ${touchBoost ? 'activado' : 'desactivado'}`, {
+        insight: {
+          title: touchBoost ? 'Boost Táctil 300Hz ON' : 'Boost Táctil restaurado',
+          summary: touchBoost
+            ? 'Menor filtro táctil y mayor tasa de muestreo para respuesta rápida.'
+            : 'Sensibilidad táctil restaurada al estándar del sistema.',
+          actionLabel: 'Explicar ajuste',
+          prompt: `Acabo de ${touchBoost ? 'activar' : 'desactivar'} el Boost Táctil 300Hz. Explícame de forma comprensible qué cambia en la pantalla táctil y sus ventajas o consumo.`
+        }
+      });
+    }
+
+    if (prev.serviceOn !== serviceOn) {
+      recordActivity('setting_change', `Guardián 24/7 ${serviceOn ? 'activado' : 'pausado'}`, {
+        insight: {
+          title: serviceOn ? 'Guardián 24/7 activo' : 'Guardián 24/7 pausado',
+          summary: serviceOn
+            ? 'Monitoreo continuo de RAM, temperatura y fallas encendido.'
+            : 'Las correcciones automáticas en segundo plano quedaron pausadas.',
+          actionLabel: 'Analizar Guardián',
+          prompt: `Acabo de ${serviceOn ? 'activar' : 'pausar'} el Guardián 24/7. Explícame qué hace en segundo plano con esta configuración y qué cambia si lo dejo así.`
+        }
+      });
+    }
+
+    const gcChanges: string[] = [];
+    if (prev.guardianConfig.autoFixFaults !== guardianConfig.autoFixFaults) {
+      gcChanges.push(`Auto-reparación de fallas ${guardianConfig.autoFixFaults ? 'ON' : 'OFF'}`);
+    }
+    if (prev.guardianConfig.autoRamGuard !== guardianConfig.autoRamGuard) {
+      gcChanges.push(`Guardián RAM ${guardianConfig.autoRamGuard ? 'ON' : 'OFF'}`);
+    }
+    if (prev.guardianConfig.autoThermalGuard !== guardianConfig.autoThermalGuard) {
+      gcChanges.push(`Guardián Térmico ${guardianConfig.autoThermalGuard ? 'ON' : 'OFF'}`);
+    }
+    if (prev.guardianConfig.notifyOptimizations !== guardianConfig.notifyOptimizations) {
+      gcChanges.push(`Notificaciones ${guardianConfig.notifyOptimizations ? 'ON' : 'OFF'}`);
+    }
+    if (gcChanges.length > 0) {
+      const msg = gcChanges.join(' · ');
+      recordActivity('setting_change', `Ajuste Guardián: ${msg}`, {
+        insight: {
+          title: 'Configuración Guardián',
+          summary: msg,
+          actionLabel: 'Analizar efecto',
+          prompt: `Acabo de modificar el Guardián (${msg}). Explícame qué cambia en mi equipo con este ajuste.`
+        }
+      });
+    }
+
+    if (prev.privMode !== privState.mode || prev.transport !== privState.transport) {
+      recordActivity(
+        'permission',
+        `Modo de ejecución: ${privState.mode.toUpperCase()} (${privState.transport})`,
+        {
+          insight: {
+            title: `Permisos: ${privState.mode.toUpperCase()}`,
+            summary:
+              privState.mode === 'root'
+                ? 'Acceso total UID 0 habilitado para ajustes de kernel y 300Hz.'
+                : privState.mode === 'shizuku'
+                ? 'Shizuku/ADB activo para caché, animaciones y apps sin Root.'
+                : 'Sin privilegios activos; comandos reales en espera de autorización.',
+            actionLabel: 'Qué puedo hacer',
+            prompt: `Mi modo de ejecución ahora es ${privState.mode} vía ${privState.transport}. Explícame claramente qué optimizaciones reales están desbloqueadas y cuáles requieren otro permiso.`
+          }
+        }
+      );
+    }
+
+    if (repairedIds.size > prev.repairedCount) {
+      const diff = repairedIds.size - prev.repairedCount;
+      recordActivity(
+        'diagnostic',
+        `${diff} falla(s) reparada(s) · Salud ${healthScore}%`,
+        {
+          insight: {
+            title: `Reparación aplicada (${healthScore}%)`,
+            summary: `Quedan ${pendingFaultsCount} fallas pendientes por revisar.`,
+            actionLabel: 'Analizar mejoras',
+            prompt: `Se acaban de reparar ${diff} falla(s) y mi salud subió a ${healthScore}%. Explícame qué mejoró realmente y qué falta por optimizar.`
+          }
+        }
+      );
+    }
+
+    if (targetAppsSig !== prev.targetAppsSig) {
+      const enabledCount = targetApps.filter((a) => a.enabled).length;
+      recordActivity(
+        'app_rule',
+        `Lista de Apps en 2º Plano actualizada (${enabledCount} activas)`
+      );
+    }
+
+    if (logs.length > prev.logsLen) {
+      const latestLog = logs[logs.length - 1];
+      if (
+        latestLog &&
+        !latestLog.command.startsWith('[Guardián ') &&
+        !latestLog.command.startsWith('[Voz IA')
+      ) {
+        recordActivity('command', `Ejecutado: ${latestLog.command}`, {
+          detail: latestLog.isError ? 'Con advertencia/error' : 'Salida correcta'
+        });
+      }
+    }
+
+    prevTrackedRef.current = {
+      activeTab,
+      isPhoneFrame,
+      profile,
+      netBoost,
+      touchBoost,
+      serviceOn,
+      guardianConfig: { ...guardianConfig },
+      privMode: privState.mode,
+      transport: privState.transport,
+      repairedCount: repairedIds.size,
+      targetAppsSig,
+      logsLen: logs.length
+    };
+  }, [
+    activeTab,
+    guardianConfig,
+    healthScore,
+    isPhoneFrame,
+    logs,
+    netBoost,
+    pendingFaultsCount,
+    privState.mode,
+    privState.transport,
+    profile,
+    recordActivity,
+    repairedIds.size,
+    serviceOn,
+    targetApps,
+    touchBoost
+  ]);
+
+  const assistantContextSnapshot = useMemo<AssistantContextSnapshot>(
+    () => ({
+      activeTab,
+      activeTabLabel: TAB_LABELS[activeTab],
+      isPhoneFrame,
+      sessionEnteredAt: visitMeta.enteredAt,
+      isReturningVisit: visitMeta.isReturningVisit,
+      visitCount: visitMeta.visitCount,
+      privMode: privState.mode,
+      transport: privState.transport,
+      device: device
+        ? {
+            brand: device.brand,
+            model: device.model,
+            soc: device.soc,
+            android: device.android
+          }
+        : null,
+      metrics: {
+        availMb: metrics.availMb,
+        totalMb: metrics.totalMb,
+        tempC: metrics.tempC,
+        governor: metrics.governor,
+        touchHz: metrics.touchHz,
+        netLatencyMs: metrics.netLatencyMs,
+        zramUsedMb: metrics.zramUsedMb
+      },
+      profile,
+      netBoost,
+      touchBoost,
+      serviceOn,
+      guardianConfig: { ...guardianConfig },
+      guardianStats: {
+        fixesCount: guardianStats.fixesCount,
+        ramFreedTotalMb: guardianStats.ramFreedTotalMb,
+        thermalDropsCount: guardianStats.thermalDropsCount,
+        lastAction: guardianStats.lastAction
+      },
+      healthScore,
+      pendingFaultsCount,
+      lastChangedSetting,
+      recentActivity: activityFeed,
+      targetApps: targetApps.map((a) => ({
+        label: a.label,
+        packageName: a.packageName,
+        mode: a.mode,
+        enabled: a.enabled
+      }))
+    }),
+    [
+      activeTab,
+      activityFeed,
+      device,
+      guardianConfig,
+      guardianStats,
+      healthScore,
+      isPhoneFrame,
+      lastChangedSetting,
+      metrics,
+      netBoost,
+      pendingFaultsCount,
+      privState.mode,
+      privState.transport,
+      profile,
+      serviceOn,
+      targetApps,
+      touchBoost,
+      visitMeta.enteredAt,
+      visitMeta.isReturningVisit,
+      visitMeta.visitCount
+    ]
+  );
+
   const getAssistantContextSnapshot = useCallback((): AssistantContextSnapshot => {
     const m = metricsRef.current;
     return {
       activeTab,
+      activeTabLabel: TAB_LABELS[activeTab],
       isPhoneFrame,
+      sessionEnteredAt: visitMeta.enteredAt,
+      isReturningVisit: visitMeta.isReturningVisit,
+      visitCount: visitMeta.visitCount,
       privMode: privState.mode,
       transport: privState.transport,
       device: device
@@ -761,8 +1221,17 @@ export default function App() {
       netBoost,
       touchBoost,
       serviceOn,
+      guardianConfig: { ...guardianConfig },
+      guardianStats: {
+        fixesCount: guardianStats.fixesCount,
+        ramFreedTotalMb: guardianStats.ramFreedTotalMb,
+        thermalDropsCount: guardianStats.thermalDropsCount,
+        lastAction: guardianStats.lastAction
+      },
       healthScore,
       pendingFaultsCount,
+      lastChangedSetting: lastChangedRef.current,
+      recentActivity: activityFeedRef.current,
       targetApps: targetAppsRef.current.map((a) => ({
         label: a.label,
         packageName: a.packageName,
@@ -772,16 +1241,24 @@ export default function App() {
     };
   }, [
     activeTab,
+    device,
+    guardianConfig,
+    guardianStats.fixesCount,
+    guardianStats.lastAction,
+    guardianStats.ramFreedTotalMb,
+    guardianStats.thermalDropsCount,
+    healthScore,
     isPhoneFrame,
+    netBoost,
+    pendingFaultsCount,
     privState.mode,
     privState.transport,
-    device,
     profile,
-    netBoost,
-    touchBoost,
     serviceOn,
-    healthScore,
-    pendingFaultsCount
+    touchBoost,
+    visitMeta.enteredAt,
+    visitMeta.isReturningVisit,
+    visitMeta.visitCount
   ]);
 
   const executeAssistantToolCall = useCallback(
@@ -1985,12 +2462,22 @@ export default function App() {
           <p>Boost6 &copy; {new Date().getFullYear()} · Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺®</p>
         </footer>
 
-        {/* Voice AI Assistant Floating Orb & Drawer */}
+        {/* Voice AI Assistant App-Wide Floating Bubble & Deep Analysis Drawer */}
         <VoiceAssistantPanel
           isOpen={voiceOpen}
           onSetOpen={setVoiceOpen}
+          contextSnapshot={assistantContextSnapshot}
           getContextSnapshot={getAssistantContextSnapshot}
           executeFunctionCall={executeAssistantToolCall}
+          bubbleInsight={bubbleInsight}
+          onDismissBubbleInsight={() => setBubbleInsight(null)}
+          pendingAutoPrompt={pendingAutoPrompt}
+          onConsumePendingAutoPrompt={() => setPendingAutoPrompt(null)}
+          onRequestAnalysisFromBubble={(prompt) => {
+            setBubbleInsight(null);
+            setPendingAutoPrompt(prompt);
+            setVoiceOpen(true);
+          }}
         />
       </div>
     </MotionConfig>
