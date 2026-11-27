@@ -1108,6 +1108,17 @@ async function createServer() {
 
   app.use(express.json({ limit: '12mb' }));
 
+  app.use('/api', (req: Request, res: Response, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()) });
   });
@@ -1499,9 +1510,15 @@ async function createServer() {
     }
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false
+  });
 
   httpServer.on('upgrade', (request, socket, head) => {
+    socket.on('error', () => {
+      // Ignore abrupt client socket resets during upgrade
+    });
     try {
       const url = new URL(request.url || '/', 'http://localhost');
       if (url.pathname === '/ws/live' || url.pathname === '/ws/live/') {
@@ -1520,13 +1537,17 @@ async function createServer() {
     const ai = getGeminiClient();
     if (!ai) {
       if (clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(
-          JSON.stringify({
-            type: 'error',
-            message: 'Falta configurar GEMINI_API_KEY en Settings > Secrets para activar la conversación en vivo.'
-          })
-        );
-        clientWs.close();
+        try {
+          clientWs.send(
+            JSON.stringify({
+              type: 'error',
+              message: 'Falta configurar GEMINI_API_KEY en Settings > Secrets para activar la conversación en vivo.'
+            })
+          );
+          clientWs.close(1008, 'Missing GEMINI_API_KEY');
+        } catch {
+          // ignore
+        }
       }
       return;
     }
@@ -1538,13 +1559,28 @@ async function createServer() {
     let liveClientId = 'default';
     const pendingAudioBeforeReady: string[] = [];
 
+    const keepaliveTimer = setInterval(() => {
+      if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
+        try {
+          clientWs.ping();
+        } catch {
+          // ignore
+        }
+      }
+    }, 25000);
+
     clientWs.on('error', () => {
       isClosed = true;
+      clearInterval(keepaliveTimer);
     });
 
     const safeSend = (payload: Record<string, unknown>) => {
       if (!isClosed && clientWs.readyState === WebSocket.OPEN) {
-        clientWs.send(JSON.stringify(payload));
+        try {
+          clientWs.send(JSON.stringify(payload));
+        } catch {
+          // ignore send errors on closing socket
+        }
       }
     };
 
@@ -2020,6 +2056,7 @@ async function createServer() {
 
     clientWs.on('close', () => {
       isClosed = true;
+      clearInterval(keepaliveTimer);
       clearTimeout(autoInitTimer);
       try {
         session?.close();

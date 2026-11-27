@@ -373,12 +373,24 @@ export class LiveVoiceSession {
       }
       const inputData = ev.inputBuffer.getChannelData(0);
       const b64 = downsampleToInt16PcmBase64(inputData, sampleRate, 16000);
-      this.ws.send(JSON.stringify({ type: 'audio', data: b64 }));
+      this.safeSendJson({ type: 'audio', data: b64 });
     };
 
     source.connect(processor);
     processor.connect(silentGain);
     silentGain.connect(this.inputCtx.destination);
+  }
+
+  private safeSendJson(payload: Record<string, unknown>): boolean {
+    if (this.closed || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.ws.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private schedulePcm24kAudio(base64Pcm: string) {
@@ -443,27 +455,22 @@ export class LiveVoiceSession {
   }
 
   sendText(text: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !text.trim()) {
+    if (!text.trim()) {
       return false;
     }
     this.stopOutputPlayback();
-    this.ws.send(JSON.stringify({ type: 'text', text: text.trim() }));
-    return true;
+    return this.safeSendJson({ type: 'text', text: text.trim() });
   }
 
   sendContextUpdate(context: AssistantContextSnapshot, reason?: string): boolean {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-      return false;
-    }
-    this.ws.send(JSON.stringify({ type: 'context_update', context, reason }));
-    return true;
+    return this.safeSendJson({ type: 'context_update', context, reason });
   }
 
   sendToolResponses(responses: AssistantFunctionResponseItem[]) {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || responses.length === 0) {
+    if (responses.length === 0) {
       return;
     }
-    this.ws.send(JSON.stringify({ type: 'tool_response', responses }));
+    this.safeSendJson({ type: 'tool_response', responses });
   }
 
   close() {
