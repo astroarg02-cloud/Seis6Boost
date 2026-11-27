@@ -314,11 +314,12 @@ function executeMemoryTool(
   };
 }
 
-function getGeminiClient(): GoogleGenAI | null {
+function getGeminiClient(apiVersion: 'v1beta' | 'v1alpha' = 'v1beta'): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
   return new GoogleGenAI({
     apiKey,
+    apiVersion,
     httpOptions: {
       headers: {
         'User-Agent': 'aistudio-build'
@@ -334,15 +335,25 @@ function normalizeAudioMime(rawMime: unknown): string {
 }
 
 function mapGeminiError(err: unknown): { status: number; message: string } {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = err instanceof Error ? err.message : String(err ?? '');
   const lower = msg.toLowerCase();
-  if (lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid') || lower.includes('400')) {
-    if (lower.includes('api key') || lower.includes('api_key') || lower.includes('permission')) {
-      return {
-        status: 403,
-        message: 'La clave de Gemini no es válida o no tiene permisos. Verifica GEMINI_API_KEY en Settings > Secrets.'
-      };
-    }
+  if (
+    lower.includes('api key not valid') ||
+    lower.includes('api_key_invalid') ||
+    lower.includes('permission_denied') ||
+    ((lower.includes('403') || lower.includes('400') || lower.includes('1007')) &&
+      (lower.includes('api key') || lower.includes('api_key') || lower.includes('permission')))
+  ) {
+    return {
+      status: 403,
+      message: 'La clave de Gemini no es válida o no tiene permisos. Verifica GEMINI_API_KEY en Settings > Secrets.'
+    };
+  }
+  if (lower.includes('404') || lower.includes('not_found')) {
+    return {
+      status: 404,
+      message: 'El modelo de voz en vivo no está disponible para esta clave o región.'
+    };
   }
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota')) {
     return {
@@ -747,12 +758,19 @@ const LIVE_WEB_RESEARCH_TOOL: FunctionDeclaration = {
   }
 };
 
+const { behavior: _omitLiveWebBehavior, ...LIVE_WEB_RESEARCH_TOOL_SYNC } = LIVE_WEB_RESEARCH_TOOL;
+
 const LIVE_TOOLS: FunctionDeclaration[] = [
   ...ASSISTANT_TOOLS.map((tool) => ({
     ...tool,
     behavior: Behavior.NON_BLOCKING
   })),
   LIVE_WEB_RESEARCH_TOOL
+];
+
+const LIVE_TOOLS_SYNC: FunctionDeclaration[] = [
+  ...ASSISTANT_TOOLS,
+  LIVE_WEB_RESEARCH_TOOL_SYNC
 ];
 
 function buildSystemInstruction(
@@ -1173,8 +1191,7 @@ async function createServer() {
 
   httpServer.on('upgrade', (request, socket, head) => {
     try {
-      const host = request.headers.host || 'localhost';
-      const url = new URL(request.url || '/', `http://${host}`);
+      const url = new URL(request.url || '/', 'http://localhost');
       if (url.pathname === '/ws/live' || url.pathname === '/ws/live/') {
         wss.handleUpgrade(request, socket, head, (ws) => {
           wss.emit('connection', ws, request);
@@ -1203,6 +1220,7 @@ async function createServer() {
     }
 
     let session: Session | null = null;
+    let sessionUsesExtendedThinking = false;
     let isClosed = false;
     let connecting = false;
     let liveClientId = 'default';
@@ -1218,6 +1236,25 @@ async function createServer() {
       }
     };
 
+    const formatFunctionResponse = (
+      id: string | undefined,
+      name: string,
+      response: Record<string, unknown>,
+      useNonBlockingScheduling: boolean
+    ) =>
+      useNonBlockingScheduling
+        ? {
+            id,
+            name,
+            response,
+            scheduling: FunctionResponseScheduling.WHEN_IDLE
+          }
+        : {
+            id,
+            name,
+            response
+          };
+
     const connectLiveSession = async (
       voiceName: string,
       context: Record<string, unknown> | undefined,
@@ -1230,7 +1267,16 @@ async function createServer() {
       const initialMemories = getClientMemories(liveClientId, clientMemoriesSnapshot);
       const safeVoice = ALLOWED_VOICES.has(voiceName) ? voiceName : 'Kore';
 
-      const openModelSession = async (useExtendedThinking: boolean) => {
+      const openModelSession = (
+        useExtendedThinking: boolean,
+        apiVersion: 'v1beta' | 'v1alpha' = 'v1beta'
+      ): Promise<Session> => {
+        const liveClient = getGeminiClient(apiVersion);
+        if (!liveClient) {
+          return Promise.reject(
+            new Error('Falta configurar GEMINI_API_KEY en Settings > Secrets.')
+          );
+        }
         const modelName = useExtendedThinking
           ? 'gemini-3.8-live-extended-thinking'
           : 'gemini-3.8-live';
@@ -1246,9 +1292,7 @@ async function createServer() {
           outputAudioTranscription: {},
           tools: [
             {
-              functionDeclarations: useExtendedThinking
-                ? LIVE_TOOLS
-                : [...ASSISTANT_TOOLS, { ...LIVE_WEB_RESEARCH_TOOL, behavior: undefined }]
+              functionDeclarations: useExtendedThinking ? LIVE_TOOLS : LIVE_TOOLS_SYNC
             }
           ],
           systemInstruction: buildSystemInstruction(context, true, initialMemories)
@@ -1260,131 +1304,229 @@ async function createServer() {
           };
         }
 
-        return ai.live.connect({
-          model: modelName,
-          config: config as Parameters<typeof ai.live.connect>[0]['config'],
-          callbacks: {
-            onopen: () => {
-              // Session object resolves cleanly right after connect resolves
-            },
-            onmessage: (message: LiveServerMessage) => {
-              const sc = message.serverContent;
-              if (sc?.inputTranscription?.text) {
-                safeSend({ type: 'input_transcript', text: sc.inputTranscription.text });
+        return new Promise<Session>((resolve, reject) => {
+          let handshakeDone = false;
+          let sawSetupOrMessage = false;
+          let candidateSession: Session | null = null;
+          const handshakeTimeout = setTimeout(() => {
+            if (!handshakeDone) {
+              handshakeDone = true;
+              try {
+                candidateSession?.close();
+              } catch {
+                // ignore
               }
-              if (sc?.outputTranscription?.text) {
-                safeSend({ type: 'output_transcript', text: sc.outputTranscription.text });
-              }
-              if (sc?.interrupted) {
-                safeSend({ type: 'interrupted' });
-              }
-              if (sc?.turnComplete) {
-                safeSend({ type: 'turn_complete' });
-              }
-              if (sc?.interactionStatus) {
-                safeSend({ type: 'interaction_status', status: sc.interactionStatus });
-              }
-              for (const part of sc?.modelTurn?.parts ?? []) {
-                if (part.inlineData?.data) {
-                  safeSend({ type: 'audio', data: part.inlineData.data });
-                }
-              }
+              reject(new Error(`Tiempo de espera agotado al conectar con ${modelName}.`));
+            }
+          }, 12000);
 
-              const calls = message.toolCall?.functionCalls ?? [];
-              if (calls.length > 0) {
-                const clientCalls: Array<{
-                  id?: string;
-                  name: string;
-                  args: Record<string, unknown>;
-                }> = [];
+          const settleOk = (resolvedSession: Session) => {
+            if (handshakeDone) return;
+            handshakeDone = true;
+            clearTimeout(handshakeTimeout);
+            resolve(resolvedSession);
+          };
 
-                for (const fc of calls) {
-                  const name = fc.name ?? '';
-                  const args = (fc.args ?? {}) as Record<string, unknown>;
-                  if (MEMORY_TOOL_NAMES.has(name)) {
-                    const execMem = executeMemoryTool(liveClientId, name, args);
-                    safeSend({
-                      type: 'memory_updated',
-                      action: execMem.action,
-                      label: execMem.label,
-                      item: execMem.item,
-                      memories: execMem.memories
-                    });
-                    session?.sendToolResponse({
-                      functionResponses: [
-                        {
-                          id: fc.id,
-                          name,
-                          response: execMem.toolResponse,
-                          scheduling: FunctionResponseScheduling.WHEN_IDLE
-                        }
-                      ]
-                    });
-                  } else if (name === 'web_research') {
-                    const query = typeof args.query === 'string' ? args.query.trim() : '';
-                    void (async () => {
-                      try {
-                        const research = await runLiveWebResearch(ai, query || 'latest information');
-                        if (research.links.length > 0) {
-                          safeSend({ type: 'grounding_links', links: research.links });
-                        }
+          const settleErr = (err: Error) => {
+            if (handshakeDone) return;
+            handshakeDone = true;
+            clearTimeout(handshakeTimeout);
+            try {
+              candidateSession?.close();
+            } catch {
+              // ignore
+            }
+            reject(err);
+          };
+
+          void liveClient.live
+            .connect({
+              model: modelName,
+              config: config as Parameters<typeof ai.live.connect>[0]['config'],
+              callbacks: {
+                onopen: () => {
+                  // Wait for Gemini setupComplete (or live.connect promise resolution after setupComplete)
+                },
+                onmessage: (message: LiveServerMessage) => {
+                  if (message.setupComplete || message.serverContent || message.toolCall) {
+                    sawSetupOrMessage = true;
+                    if (!handshakeDone && candidateSession) {
+                      settleOk(candidateSession);
+                    }
+                  }
+
+                  const sc = message.serverContent;
+                  if (sc?.inputTranscription?.text) {
+                    safeSend({ type: 'input_transcript', text: sc.inputTranscription.text });
+                  }
+                  if (sc?.outputTranscription?.text) {
+                    safeSend({ type: 'output_transcript', text: sc.outputTranscription.text });
+                  }
+                  if (sc?.interrupted) {
+                    safeSend({ type: 'interrupted' });
+                  }
+                  if (sc?.turnComplete) {
+                    safeSend({ type: 'turn_complete' });
+                  }
+                  if (sc?.interactionStatus) {
+                    safeSend({ type: 'interaction_status', status: sc.interactionStatus });
+                  }
+                  for (const part of sc?.modelTurn?.parts ?? []) {
+                    if (part.inlineData?.data) {
+                      safeSend({ type: 'audio', data: part.inlineData.data });
+                    }
+                  }
+
+                  const calls = message.toolCall?.functionCalls ?? [];
+                  if (calls.length > 0) {
+                    const clientCalls: Array<{
+                      id?: string;
+                      name: string;
+                      args: Record<string, unknown>;
+                    }> = [];
+
+                    for (const fc of calls) {
+                      const name = fc.name ?? '';
+                      const args = (fc.args ?? {}) as Record<string, unknown>;
+                      if (MEMORY_TOOL_NAMES.has(name)) {
+                        const execMem = executeMemoryTool(liveClientId, name, args);
+                        safeSend({
+                          type: 'memory_updated',
+                          action: execMem.action,
+                          label: execMem.label,
+                          item: execMem.item,
+                          memories: execMem.memories
+                        });
                         session?.sendToolResponse({
                           functionResponses: [
-                            {
-                              id: fc.id,
-                              name: 'web_research',
-                              response: { summary: research.summary, links: research.links },
-                              scheduling: FunctionResponseScheduling.WHEN_IDLE
-                            }
+                            formatFunctionResponse(
+                              fc.id,
+                              name,
+                              execMem.toolResponse,
+                              useExtendedThinking
+                            )
                           ]
                         });
-                      } catch (err) {
-                        session?.sendToolResponse({
-                          functionResponses: [
-                            {
-                              id: fc.id,
-                              name: 'web_research',
-                              response: {
-                                error: err instanceof Error ? err.message : 'Search error'
-                              },
-                              scheduling: FunctionResponseScheduling.WHEN_IDLE
+                      } else if (name === 'web_research') {
+                        const query = typeof args.query === 'string' ? args.query.trim() : '';
+                        void (async () => {
+                          try {
+                            const research = await runLiveWebResearch(
+                              ai,
+                              query || 'latest information'
+                            );
+                            if (research.links.length > 0) {
+                              safeSend({ type: 'grounding_links', links: research.links });
                             }
-                          ]
-                        });
+                            session?.sendToolResponse({
+                              functionResponses: [
+                                formatFunctionResponse(
+                                  fc.id,
+                                  'web_research',
+                                  { summary: research.summary, links: research.links },
+                                  useExtendedThinking
+                                )
+                              ]
+                            });
+                          } catch (err) {
+                            session?.sendToolResponse({
+                              functionResponses: [
+                                formatFunctionResponse(
+                                  fc.id,
+                                  'web_research',
+                                  {
+                                    error: err instanceof Error ? err.message : 'Search error'
+                                  },
+                                  useExtendedThinking
+                                )
+                              ]
+                            });
+                          }
+                        })();
+                      } else if (name) {
+                        clientCalls.push({ id: fc.id, name, args });
                       }
-                    })();
-                  } else if (name) {
-                    clientCalls.push({ id: fc.id, name, args });
+                    }
+
+                    if (clientCalls.length > 0) {
+                      safeSend({ type: 'tool_calls', calls: clientCalls });
+                    }
+                  }
+                },
+                onerror: (ev) => {
+                  const errMsg = ev?.message || 'Error en la sesión de voz en tiempo real.';
+                  if (!handshakeDone) {
+                    settleErr(new Error(errMsg));
+                    return;
+                  }
+                  safeSend({
+                    type: 'error',
+                    message: mapGeminiError(new Error(errMsg)).message
+                  });
+                },
+                onclose: (ev) => {
+                  const closeReason =
+                    typeof ev?.reason === 'string' ? ev.reason.trim() : '';
+                  const closeCode = typeof ev?.code === 'number' ? ev.code : 1000;
+                  if (!handshakeDone) {
+                    settleErr(
+                      new Error(
+                        closeReason ||
+                          `La sesión de voz se cerró durante el inicio (código ${closeCode}).`
+                      )
+                    );
+                    return;
+                  }
+                  if (!isClosed) {
+                    if (closeReason || (closeCode !== 1000 && closeCode !== 1001)) {
+                      safeSend({
+                        type: 'error',
+                        message: mapGeminiError(
+                          new Error(
+                            closeReason ||
+                              `La conexión de voz en vivo se cerró inesperadamente (código ${closeCode}).`
+                          )
+                        ).message
+                      });
+                    }
+                    safeSend({ type: 'closed' });
                   }
                 }
-
-                if (clientCalls.length > 0) {
-                  safeSend({ type: 'tool_calls', calls: clientCalls });
+              }
+            })
+            .then((connected) => {
+              candidateSession = connected;
+              if (handshakeDone) {
+                try {
+                  connected.close();
+                } catch {
+                  // ignore
                 }
+              } else if (sawSetupOrMessage) {
+                settleOk(connected);
               }
-            },
-            onerror: (ev) => {
-              safeSend({
-                type: 'error',
-                message: ev?.message || 'Error en la sesión de voz en tiempo real.'
-              });
-            },
-            onclose: () => {
-              if (!isClosed) {
-                safeSend({ type: 'closed' });
-              }
-            }
-          }
+            })
+            .catch((err) => {
+              settleErr(err instanceof Error ? err : new Error(String(err)));
+            });
         });
       };
 
       try {
         let liveSession: Session;
         try {
-          liveSession = await openModelSession(true);
+          liveSession = await openModelSession(true, 'v1beta');
+          sessionUsesExtendedThinking = true;
         } catch {
           if (isClosed) return;
-          liveSession = await openModelSession(false);
+          try {
+            liveSession = await openModelSession(false, 'v1beta');
+            sessionUsesExtendedThinking = false;
+          } catch {
+            if (isClosed) return;
+            liveSession = await openModelSession(false, 'v1alpha');
+            sessionUsesExtendedThinking = false;
+          }
         }
 
         if (isClosed) {
@@ -1418,7 +1560,7 @@ async function createServer() {
       if (!session && !connecting && !isClosed) {
         void connectLiveSession('Kore', undefined, 'default', undefined);
       }
-    }, 1200);
+    }, 5000);
 
     clientWs.on('message', (rawData) => {
       try {
@@ -1470,12 +1612,9 @@ async function createServer() {
 
         if (msg.type === 'tool_response' && Array.isArray(msg.responses) && session) {
           session.sendToolResponse({
-            functionResponses: msg.responses.map((r) => ({
-              id: r.id,
-              name: r.name,
-              response: r.response,
-              scheduling: FunctionResponseScheduling.WHEN_IDLE
-            }))
+            functionResponses: msg.responses.map((r) =>
+              formatFunctionResponse(r.id, r.name, r.response, sessionUsesExtendedThinking)
+            )
           });
         }
       } catch {

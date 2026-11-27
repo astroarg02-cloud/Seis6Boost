@@ -19,6 +19,7 @@ export interface LiveVoiceCallbacks {
   onToolCalls: (calls: AssistantFunctionCall[]) => void;
   onGroundingLinks: (links: VoiceExternalLink[]) => void;
   onMemoryUpdated: (event: MemoryUpdateEvent) => void;
+  onWarning?: (message: string) => void;
   onError: (message: string) => void;
   onClose: () => void;
 }
@@ -79,6 +80,7 @@ export class LiveVoiceSession {
   private micMuted = false;
   private speakerMuted = false;
   private closed = false;
+  private connectTimeout: ReturnType<typeof setTimeout> | null = null;
   private callbacks: LiveVoiceCallbacks;
 
   constructor(callbacks: LiveVoiceCallbacks) {
@@ -94,22 +96,49 @@ export class LiveVoiceSession {
     if (this.closed) return;
     this.callbacks.onStateChange('connecting');
 
-    let stream: MediaStream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          channelCount: 1
+    let stream: MediaStream | null = null;
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1
+          }
+        });
+      } catch (firstErr) {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (micErr) {
+          const errName = micErr instanceof DOMException ? micErr.name : '';
+          if (
+            errName === 'NotAllowedError' ||
+            errName === 'PermissionDeniedError' ||
+            errName === 'SecurityError'
+          ) {
+            throw new Error(
+              'Permiso de micrófono denegado. Habilítalo en los permisos del navegador para conversar en vivo.'
+            );
+          }
+          // Hardware missing or busy: allow Live session in listen + text mode
+          console.warn('[LiveVoice] Microphone unavailable, continuing in listen+text mode:', firstErr, micErr);
+          stream = null;
+          this.micMuted = true;
+          this.callbacks.onWarning?.(
+            'No se detectó micrófono activo; conectado en modo escucha y texto en vivo.'
+          );
         }
-      });
-    } catch {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+    } else {
+      this.micMuted = true;
+      this.callbacks.onWarning?.(
+        'Navegador sin captura de micrófono; conectado en modo escucha y texto en vivo.'
+      );
     }
 
     if (this.closed) {
-      stream.getTracks().forEach((t) => t.stop());
+      stream?.getTracks().forEach((t) => t.stop());
       return;
     }
     this.mediaStream = stream;
@@ -118,18 +147,25 @@ export class LiveVoiceSession {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-    try {
-      this.inputCtx = new AudioCtxCtor({ sampleRate: 16000 });
-    } catch {
-      this.inputCtx = new AudioCtxCtor();
+    if (stream) {
+      try {
+        this.inputCtx = new AudioCtxCtor({ sampleRate: 16000 });
+      } catch {
+        this.inputCtx = new AudioCtxCtor();
+      }
+      if (this.inputCtx.state === 'suspended') {
+        await this.inputCtx.resume().catch(() => undefined);
+      }
     }
+
     try {
       this.outputCtx = new AudioCtxCtor({ sampleRate: 24000 });
     } catch {
       this.outputCtx = new AudioCtxCtor();
     }
-    if (this.inputCtx.state === 'suspended') await this.inputCtx.resume();
-    if (this.outputCtx.state === 'suspended') await this.outputCtx.resume();
+    if (this.outputCtx.state === 'suspended') {
+      await this.outputCtx.resume().catch(() => undefined);
+    }
 
     try {
       const healthRes = await fetch('/api/health');
@@ -151,9 +187,30 @@ export class LiveVoiceSession {
 
     const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${wsProtocol}//${window.location.host}/ws/live`;
-    const ws = new WebSocket(wsUrl);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(wsUrl);
+    } catch (wsErr) {
+      throw new Error(
+        wsErr instanceof Error
+          ? `No se pudo abrir el canal WebSocket: ${wsErr.message}`
+          : 'No se pudo abrir el canal WebSocket /ws/live.'
+      );
+    }
+
     this.ws = ws;
     let receivedReady = false;
+    let receivedError = false;
+
+    this.connectTimeout = setTimeout(() => {
+      if (!this.closed && !receivedReady) {
+        receivedError = true;
+        this.callbacks.onError(
+          'Tiempo de espera agotado al conectar en vivo. Verifica tu conexión o GEMINI_API_KEY.'
+        );
+        this.close();
+      }
+    }, 15000);
 
     ws.onopen = () => {
       if (this.closed) return;
@@ -166,7 +223,6 @@ export class LiveVoiceSession {
           memories
         })
       );
-      this.startMicPipeline();
     };
 
     ws.onmessage = (event) => {
@@ -189,6 +245,11 @@ export class LiveVoiceSession {
         switch (msg.type) {
           case 'ready':
             receivedReady = true;
+            if (this.connectTimeout) {
+              clearTimeout(this.connectTimeout);
+              this.connectTimeout = null;
+            }
+            this.startMicPipeline();
             this.callbacks.onStateChange('listening');
             break;
           case 'input_transcript':
@@ -243,9 +304,14 @@ export class LiveVoiceSession {
             }
             break;
           case 'error':
+            receivedError = true;
             this.callbacks.onError(msg.message || 'Error en conversación en tiempo real.');
             break;
           case 'closed':
+            if (!receivedReady && !receivedError) {
+              receivedError = true;
+              this.callbacks.onError('La sesión en vivo se cerró antes de completar la conexión.');
+            }
             this.close();
             break;
           default:
@@ -257,7 +323,8 @@ export class LiveVoiceSession {
     };
 
     ws.onerror = () => {
-      if (!this.closed) {
+      if (!this.closed && !receivedError) {
+        receivedError = true;
         this.callbacks.onError(
           receivedReady
             ? 'Se interrumpió la conexión WebSocket de voz en tiempo real.'
@@ -266,8 +333,13 @@ export class LiveVoiceSession {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (!this.closed) {
+        if (!receivedReady && !receivedError) {
+          this.callbacks.onError(
+            ev.reason || `No se pudo conectar en vivo (código ${ev.code || 1006}).`
+          );
+        }
         this.close();
       }
     };
@@ -381,6 +453,10 @@ export class LiveVoiceSession {
   close() {
     if (this.closed) return;
     this.closed = true;
+    if (this.connectTimeout) {
+      clearTimeout(this.connectTimeout);
+      this.connectTimeout = null;
+    }
     this.stopOutputPlayback();
 
     try {

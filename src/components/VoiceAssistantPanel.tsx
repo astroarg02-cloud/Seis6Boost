@@ -337,6 +337,9 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         liveBadgesRef.current = [...liveBadgesRef.current, badge];
         setLivePendingBadges([...liveBadgesRef.current]);
       },
+      onWarning: (msg) => {
+        setMicError(msg);
+      },
       onError: (msg) => {
         setMicError(msg);
       },
@@ -363,12 +366,16 @@ export const VoiceAssistantPanel: React.FC<VoiceAssistantPanelProps> = ({
         clientIdRef.current,
         memoriesRef.current
       );
-    } catch {
+    } catch (err) {
       session.close();
       liveSessionRef.current = null;
       setLiveActive(false);
       setLiveState('closed');
-      setMicError('Permiso de micrófono requerido para conversar en vivo.');
+      setMicError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'No se pudo conectar la sesión de voz en vivo.'
+      );
     }
   };
 
