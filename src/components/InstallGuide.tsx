@@ -12,11 +12,6 @@ export const InstallGuide: React.FC = () => {
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
-  const publicBackendUrl =
-    typeof window !== 'undefined'
-      ? window.location.origin.replace('://ais-dev-', '://ais-pre-')
-      : 'https://ais-pre-6iuwam74gt5xawulhm2rwi-284885029361.us-east1.run.app';
-
   const codeSnippets = {
     githubPush:
       'cd opticboost\ngit init\ngit add -A\ngit commit -m "Boost6 v2.0"\ngit branch -M main\ngit remote add origin https://github.com/TU_USUARIO/boost6.git\ngit push -u origin main',
@@ -25,8 +20,7 @@ export const InstallGuide: React.FC = () => {
     gradleDeps:
       'implementation "dev.rikka.shizuku:api:13.1.5"\nimplementation "dev.rikka.shizuku:provider:13.1.5"',
     testTouch:
-      'adb shell setprop windowsmgr.max_events_per_sec 300\nadb shell setprop view.touch_slop 2\n# Puente local opcional para IA en línea por USB:\nadb reverse tcp:3000 tcp:3000',
-    publicUrl: publicBackendUrl
+      'adb shell setprop windowsmgr.max_events_per_sec 300\nadb shell setprop view.touch_slop 2\n# Opcional (solo si deseas tunelizar tu servidor local):\nadb reverse tcp:3000 tcp:3000'
   };
 
   return (
@@ -96,22 +90,13 @@ export const InstallGuide: React.FC = () => {
           </motion.button>
         </div>
 
-        <div className="p-3.5 rounded-xl bg-black/45 border border-white/[0.08] space-y-2">
-          <p className="text-[12.5px] text-zinc-300">
-            <strong className="text-white">Conexión de la IA en Línea en la APK:</strong> Publica/comparte esta app en AI Studio para activar su URL pública <code className="text-blue-300">ais-pre</code> (el APK ya la trae configurada, o puedes pegarla en el ícono de globo dentro de Voz IA):
+        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1.5">
+          <p className="text-[12.5px] text-emerald-200">
+            <strong className="text-white">IA En Línea Automática (Sin URL):</strong> La app nativa de Boost6 incluye conexión directa en línea para responder preguntas generales, clima, traducciones, búsquedas web y ejecutar optimizaciones sin necesidad de configurar ninguna URL de servidor.
           </p>
-          <div className="relative p-2.5 rounded-lg bg-black/70 font-mono text-[11.5px] text-emerald-300 border border-white/[0.06] pr-10 break-all">
-            {codeSnippets.publicUrl}
-            <motion.button
-              whileTap={{ scale: 0.9 }}
-              transition={SNAPPY_SPRING}
-              onClick={() => handleCopy(codeSnippets.publicUrl, 'publicUrl')}
-              className="absolute top-2 right-2 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-300 cursor-pointer"
-              title="Copiar URL pública"
-            >
-              {copiedKey === 'publicUrl' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-            </motion.button>
-          </div>
+          <p className="text-[11.5px] text-zinc-400">
+            Opcional: si agregas <code className="text-emerald-300">GEMINI_API_KEY</code> en <strong className="text-zinc-300">Settings &rarr; Secrets and variables &rarr; Actions</strong> de tu repositorio en GitHub, el workflow compilará el APK con soporte directo de Gemini 4 y búsqueda de Google integrada.
+          </p>
         </div>
       </MotionCard>
 

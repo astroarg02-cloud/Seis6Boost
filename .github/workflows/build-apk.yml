@@ -92,9 +92,15 @@ jobs:
 
       - name: Compilar APK Release (Universal + Split ABI)
         working-directory: ${{ steps.locate.outputs.dir }}
+        env:
+          GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          flutter build apk --release
-          flutter build apk --release --split-per-abi
+          DART_DEFINES=""
+          if [ -n "${GEMINI_KEY:-}" ]; then
+            DART_DEFINES="--dart-define=GEMINI_API_KEY=$GEMINI_KEY"
+          fi
+          flutter build apk --release $DART_DEFINES
+          flutter build apk --release --split-per-abi $DART_DEFINES
 
       - name: Subir APKs como Artifacts de GitHub Actions
         uses: actions/upload-artifact@v4
