@@ -59,6 +59,7 @@ import {
   VoiceExternalLink
 } from './types/voiceAssistant';
 import { buildSafeExternalUrl } from './services/voiceAssistantClient';
+import { Seis6AccessGate, Seis6UnlockedInfo } from './components/Seis6AccessGate';
 
 const TAB_LABELS: Record<ActiveTab, string> = {
   dashboard: 'Panel Principal',
@@ -84,7 +85,7 @@ const FALLBACK_DEVICE: DeviceInfo = {
   soc: 'Snapdragon 695 5G'
 };
 
-export default function App() {
+function Boost6Workspace({ seis6Access }: { seis6Access: Seis6UnlockedInfo }) {
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [isPhoneFrame, setIsPhoneFrame] = useState(true);
   const [privState, setPrivState] = useState<PrivilegeState>(() => privilegedExecutor.getState());
@@ -2480,8 +2481,26 @@ export default function App() {
         </main>
 
         {/* Footer */}
-        <footer className="border-t border-white/5 py-4 px-6 text-center text-[12px] text-zinc-500">
+        <footer className="border-t border-white/5 py-4 px-6 text-center text-[12px] text-zinc-500 flex flex-col sm:flex-row items-center justify-center gap-2 sm:gap-4">
           <p>Boost6 &copy; {new Date().getFullYear()} · Optimizador by 𝗦𝗲𝗶𝘀𝟲 𝗧𝗲𝗮𝗺®</p>
+          <div className="flex items-center gap-3">
+            {seis6Access.mode === 'key_validated' && (
+              <button
+                type="button"
+                onClick={seis6Access.onChangeLicenseKey}
+                className="text-zinc-400 hover:text-zinc-200 underline underline-offset-4 transition-colors cursor-pointer"
+              >
+                Cambiar llave Seis6{seis6Access.expiresAtLabel ? ` (${seis6Access.expiresAtLabel})` : ''}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={seis6Access.onRecheckAccess}
+              className="text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer"
+            >
+              Verificar acceso Seis6
+            </button>
+          </div>
         </footer>
 
         {/* Voice AI Assistant App-Wide Floating Bubble & Deep Analysis Drawer */}
@@ -2503,5 +2522,13 @@ export default function App() {
         />
       </div>
     </MotionConfig>
+  );
+}
+
+export default function App() {
+  return (
+    <Seis6AccessGate>
+      {(access) => <Boost6Workspace seis6Access={access} />}
+    </Seis6AccessGate>
   );
 }
