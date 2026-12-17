@@ -74,7 +74,7 @@ export const InstallGuide: React.FC = () => {
           <li>Descarga y descomprime el ZIP; entra a la carpeta <code className="text-blue-300">opticboost/</code>.</li>
           <li>Sube <strong className="text-white">todo el contenido interno</strong> (incluyendo la carpeta oculta <code className="text-blue-300">.github/</code>) a tu repositorio de GitHub.</li>
           <li>Ve a la pestaña <strong className="text-white">Actions</strong> &rarr; selecciona <strong className="text-white">Build Boost6 APK</strong> (se ejecuta automático al hacer push).</li>
-          <li>Al finalizar, descarga el artefacto <strong className="text-emerald-300">Boost6-APK</strong> con <code className="text-zinc-200">app-arm64-v8a-release.apk</code> y <code className="text-zinc-200">app-release.apk</code>.</li>
+          <li>Al finalizar, descarga <code className="text-zinc-200">app-arm64-v8a-release.apk</code> o <code className="text-zinc-200">app-release.apk</code> desde la pestaña <strong className="text-emerald-300">Releases</strong> de tu repositorio (o desde el artefacto <strong className="text-emerald-300">Boost6-APK</strong> en Actions).</li>
         </ol>
 
         <div className="relative p-3.5 rounded-xl bg-black/65 font-mono text-[12px] text-zinc-300 border border-white/[0.08]">

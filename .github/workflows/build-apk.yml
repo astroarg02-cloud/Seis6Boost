@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build_apk:
     name: Compilar APK Release (Boost6)
@@ -90,7 +93,7 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Compilar APK Release (Universal + Split ABI)
+      - name: Compilar APK Release (Universal + ARM64)
         working-directory: ${{ steps.locate.outputs.dir }}
         env:
           GEMINI_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -102,12 +105,28 @@ jobs:
           flutter build apk --release $DART_DEFINES
           flutter build apk --release --split-per-abi $DART_DEFINES
 
-      - name: Subir APKs como Artifacts de GitHub Actions
+      - name: Publicar APK en GitHub Releases (sin cuota de Artifacts)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="boost6-build-${{ github.run_number }}"
+          APK_DIR="${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk"
+          gh release create "$TAG" \
+            "$APK_DIR/app-release.apk" \
+            "$APK_DIR/app-arm64-v8a-release.apk" \
+            --title "Boost6 APK (Build #${{ github.run_number }})" \
+            --notes "APK compilado automáticamente (${{ github.sha }}). Descarga app-arm64-v8a-release.apk o app-release.apk." \
+            --latest || gh release upload "$TAG" \
+            "$APK_DIR/app-release.apk" \
+            "$APK_DIR/app-arm64-v8a-release.apk" \
+            --clobber
+
+      - name: Subir APK opcional como Artifact (si hay cuota disponible)
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: Boost6-APK
-          path: |
-            ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
-            ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-            ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
-          retention-days: 30
+          path: ${{ steps.locate.outputs.dir }}/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+          retention-days: 1
+          compression-level: 9
